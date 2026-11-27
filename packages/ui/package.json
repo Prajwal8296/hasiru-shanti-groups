@@ -1,0 +1,9 @@
+{
+  "name": "@hasiru/ui",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "exports": {
+    "./tokens.css": "./src/tokens.css"
+  }
+}
