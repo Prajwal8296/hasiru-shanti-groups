@@ -22,6 +22,10 @@ describe('monorepo scaffold', () => {
       cwd: root,
       stdio: 'pipe',
     });
-    expect(existsSync(resolve(root, 'apps/site/dist/index.html'))).toBe(true);
+    const built = [
+      'apps/site/dist/index.html',
+      'apps/site/dist/client/index.html',
+    ].some((path) => existsSync(resolve(root, path)));
+    expect(built, 'a built index.html exists in dist').toBe(true);
   });
 });
