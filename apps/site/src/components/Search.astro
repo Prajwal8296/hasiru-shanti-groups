@@ -3,13 +3,11 @@
 // the field remains a harmless no-op.
 ---
 
-<div class="wrap">
-  <search class="site-search" role="search">
-    <label for="site-search-input">Search this site</label>
-    <input id="site-search-input" type="search" autocomplete="off" placeholder="Search notices and pages" />
-    <ul class="search-results" aria-live="polite"></ul>
-  </search>
-</div>
+<search class="site-search" role="search">
+  <label for="site-search-input">Search this site</label>
+  <input id="site-search-input" type="search" autocomplete="off" placeholder="Search notices and pages" />
+  <ul class="search-results" aria-live="polite"></ul>
+</search>
 
 <script>
   const input = document.querySelector<HTMLInputElement>('#site-search-input');
@@ -46,9 +44,9 @@
 </script>
 
 <style>
-  .site-search { padding-bottom: var(--space-md); display: grid; gap: var(--space-sm); }
-  label { font-weight: 600; }
-  input { font: inherit; padding: var(--space-sm); min-height: var(--touch-min); border: 1px solid var(--color-border); border-radius: var(--radius-sm); max-width: 24rem; }
+  .site-search { display: flex; align-items: center; gap: var(--space-sm); min-width: 0; }
+  label { font-weight: 500; font-size: var(--t-small); white-space: nowrap; }
+  input { font: inherit; font-size: var(--t-small); padding: var(--space-xs) var(--space-sm); min-height: 32px; border: 1px solid var(--color-border); border-radius: var(--radius-sm); width: min(240px, 30vw); min-width: 0; }
   .search-results:empty { display: none; }
   .search-results { list-style: none; padding: 0; }
 </style>

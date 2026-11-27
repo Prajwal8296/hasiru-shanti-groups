@@ -4,9 +4,14 @@ import { localizedPath, type Locale } from '../lib/routing';
 
 interface Props { entity?: Entity; locale?: Locale }
 const { entity, locale = 'kn' } = Astro.props;
+const umbrellaLabels: Record<string, string> = {
+  cooperative: 'Co-operative Society',
+  trust: 'Trust',
+  company: 'Company',
+};
 const items = entity
   ? entity.nav
-  : entities.map((item) => ({ label: item.legalName, href: `/${item.slug}/` }));
+  : entities.map((item) => ({ label: umbrellaLabels[item.slug], href: `/${item.slug}/` }));
 ---
 
 <nav class="entity-nav" aria-label={entity ? `${entity.slug} section` : 'Organisations'}>
@@ -40,6 +45,6 @@ const items = entity
     a { font-size: 0.875rem; white-space: nowrap; }
   }
   @media (max-width: 639px) {
-    ul { justify-content: flex-start; gap: var(--space-md); }
+    .entity-nav { display: none; }
   }
 </style>

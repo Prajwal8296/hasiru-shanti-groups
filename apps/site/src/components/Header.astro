@@ -1,6 +1,7 @@
 ---
 import type { Entity } from '../config/entities';
 import EntityNav from './EntityNav.astro';
+import Search from './Search.astro';
 import { localizedPath, type Locale } from '../lib/routing';
 
 interface Props {
@@ -16,6 +17,7 @@ const noticesLabel = locale === 'kn' ? 'ಸೂಚನೆಗಳು' : locale === '
   <div class="utility">
     <div class="wrap utility-inner">
       <a href={localizedPath('notices', locale)}>{noticesLabel} / Notices</a>
+      <Search />
       <nav aria-label="Language" class="langs">
         <a href={localizedPath(base, 'kn')} lang="kn">ಕನ್ನಡ</a>
         <a href={localizedPath(base, 'en')} lang="en">English</a>
@@ -24,6 +26,7 @@ const noticesLabel = locale === 'kn' ? 'ಸೂಚನೆಗಳು' : locale === '
     </div>
   </div>
   <div class="wrap nav-inner">
+    <a class="skip-link" href="#main">Skip to content</a>
     <a class="brand" href={localizedPath('', locale)}>
       <span class="mark" data-mark="ring" aria-hidden="true"></span>
       <span>Hasiru Shanti Groups</span>
@@ -34,17 +37,21 @@ const noticesLabel = locale === 'kn' ? 'ಸೂಚನೆಗಳು' : locale === '
 </header>
 
 <style>
-  .nav { position: sticky; top: 0; z-index: 10; background: var(--color-card); border-bottom: var(--hairline); }
+  .nav { position: fixed; inset: 0 0 auto; z-index: 10; background: var(--color-card); border-bottom: var(--hairline); }
   .utility { background: var(--color-surface); border-bottom: var(--hairline); }
   .utility-inner { display: flex; justify-content: space-between; align-items: center; gap: var(--space-md); min-height: 40px; font-size: var(--t-small); }
   .utility a, .langs a { display: inline-flex; align-items: center; min-height: var(--touch-min); }
   .langs { display: flex; gap: var(--space-lg); }
-  .nav-inner { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: var(--space-lg); min-height: var(--nav); }
-  .brand { display: inline-flex; align-items: center; gap: var(--space-sm); font: 500 1.125rem/1.2 var(--font-heading); letter-spacing: var(--display-tracking); color: var(--color-foreground); text-decoration: none; }
+  .nav-inner { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: var(--space-lg); min-height: var(--nav); max-width: 100%; }
+  .nav-inner > * { min-width: 0; }
+  .brand { display: inline-flex; align-items: center; gap: var(--space-sm); font: 500 0.9375rem/1.2 var(--font-heading); letter-spacing: var(--display-tracking); color: var(--color-foreground); text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .mark { width: 20px; height: 20px; border: 3px solid var(--color-primary); border-radius: 50%; display: inline-block; }
   .nav-action { justify-self: end; }
   @media (max-width: 900px) {
     .nav-inner { grid-template-columns: 1fr auto; }
     .nav-action { display: none; }
+  }
+  @media (max-width: 700px) {
+    .utility-inner .site-search { display: none; }
   }
 </style>

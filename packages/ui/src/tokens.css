@@ -105,8 +105,17 @@ img, svg { max-width: 100%; }
 :focus-visible { outline: 3px solid var(--color-ring); outline-offset: 3px; }
 
 .wrap { width: min(100% - 2 * var(--gut), var(--content-max)); margin-inline: auto; }
-.section { padding-block: var(--padt) calc(var(--padb) + var(--bar)); }
+.section {
+  height: calc(var(--h, 1) * 100svh);
+  padding-block: calc(var(--nav) + var(--hgap)) calc(var(--padb) + var(--bar));
+}
+@media (max-width: 700px) {
+  .utility-inner .site-search { display: none; }
+}
 .ground-surface { background: var(--color-surface); }
+@media (max-width: 639px) {
+  .section { height: calc(var(--hm, var(--h, 1)) * 100lvh); }
+}
 
 .btn {
   display: inline-flex;
@@ -157,13 +166,15 @@ img, svg { max-width: 100%; }
 
 /* Dark footer: the light button is the only filled control on the inverse ground. */
 .site-footer { background: var(--color-inverse-bg); color: var(--color-inverse-ink); }
+.site-footer > .wrap { min-height: 100svh; display: flex; flex-direction: column; }
+.site-footer .directory { margin-top: auto; }
 .site-footer a { color: var(--color-inverse-ink); }
-.site-footer .btn--primary {
-  background: var(--color-inverse-ink);
-  color: var(--color-inverse-bg);
+.site-footer .btn--secondary {
+  background: transparent;
+  color: var(--color-inverse-ink);
   border-color: var(--color-inverse-ink);
 }
-.site-footer .btn--primary:hover { background: #ffffff; color: var(--color-inverse-bg); }
+.site-footer .btn--secondary:hover { background: var(--color-inverse-surface); color: var(--color-inverse-ink); }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
