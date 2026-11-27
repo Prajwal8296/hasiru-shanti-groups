@@ -3,6 +3,7 @@ import BaseLayout from '../layouts/BaseLayout.astro';
 import EntityIdentity from '../components/EntityIdentity.astro';
 import NoticeCard from '../components/NoticeCard.astro';
 import ComplianceContent from '../components/ComplianceContent.astro';
+import ContactForm from '../components/ContactForm.astro';
 import { entities, getEntity } from '../config/entities';
 import { getSeedSection } from '../lib/seedContent';
 import { noticeSchema } from '../content.config';
@@ -67,6 +68,7 @@ const title = seedSection?.title ?? pageTitle(base, locale);
   ) : seedSection ? (
     <section class="wrap">
       <ComplianceContent section={seedSection} />
+      {base === 'contact' && <ContactForm />}
     </section>
   ) : (
     <section class="wrap">

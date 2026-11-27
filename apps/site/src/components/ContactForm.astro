@@ -1,0 +1,61 @@
+---
+import { entities } from '../config/entities';
+---
+
+<form class="contact-form" method="post" action="/api/contact">
+  <p>
+    <label for="entity">Organisation</label>
+    <select id="entity" name="entity" required>
+      {entities.map((entity) => <option value={entity.slug}>{entity.slug}</option>)}
+    </select>
+  </p>
+  <p><label for="name">Name</label><input id="name" name="name" required autocomplete="name" /></p>
+  <p><label for="email">Email</label><input id="email" name="email" type="email" required autocomplete="email" /></p>
+  <p><label for="message">Message</label><textarea id="message" name="message" rows="5" required></textarea></p>
+  <p class="consent">
+    <input id="consent" name="consent" type="checkbox" value="true" required />
+    <label for="consent">I consent to this enquiry being used to respond to me.</label>
+  </p>
+  <button type="submit">Send enquiry</button>
+  <p class="status" role="status" aria-live="polite"></p>
+</form>
+
+<script>
+  const form = document.querySelector<HTMLFormElement>('.contact-form');
+  form?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const status = form.querySelector<HTMLElement>('.status');
+    const data = new FormData(form);
+    const payload = {
+      entity: data.get('entity'),
+      name: data.get('name'),
+      email: data.get('email'),
+      message: data.get('message'),
+      consent: data.get('consent') === 'true',
+    };
+    try {
+      const response = await fetch('/api/contact', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (status) status.textContent = response.ok
+        ? 'Thank you. Your enquiry has been received.'
+        : 'We could not send your enquiry. Please try again or call us.';
+      if (response.ok) form.reset();
+    } catch {
+      if (status) status.textContent = 'We could not send your enquiry. Please try again or call us.';
+    }
+  });
+</script>
+
+<style>
+  .contact-form { max-width: 40rem; }
+  p { display: grid; gap: var(--space-sm); margin-bottom: var(--space-md); }
+  label { font-weight: 600; }
+  input, select, textarea { font: inherit; padding: var(--space-sm); border: 1px solid var(--color-border); border-radius: var(--radius-sm); min-height: var(--touch-min); background: var(--color-card); color: var(--color-foreground); }
+  .consent { display: flex; gap: var(--space-sm); align-items: center; }
+  .consent input { min-height: auto; width: 1.25rem; height: 1.25rem; }
+  button { min-height: var(--touch-min); padding: var(--space-sm) var(--space-lg); border: 0; border-radius: var(--radius-sm); background: var(--color-primary); color: var(--color-on-primary); font: inherit; cursor: pointer; }
+  .status { min-height: var(--touch-min); }
+</style>
