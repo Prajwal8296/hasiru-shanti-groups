@@ -110,8 +110,9 @@ import { entities } from '../config/entities';
   }
   textarea { resize: vertical; }
   input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 3px solid var(--color-ring); outline-offset: 2px; }
-  .field--check { display: flex; align-items: center; gap: var(--space-sm); flex-wrap: wrap; }
-  .field--check input { min-height: auto; width: 1.25rem; height: 1.25rem; }
+  .field--check { display: grid; grid-template-columns: 1.25rem minmax(0, 1fr); align-items: start; gap: var(--space-sm); }
+  .field--check input { margin-top: 2px; min-height: auto; width: 1.25rem; height: 1.25rem; }
+  .field--check .field__error { grid-column: 2; }
   .field__error { color: var(--color-destructive); font-size: var(--text-sm); font-weight: 500; }
   .field__error[hidden] { display: none; }
   .btn { margin-top: var(--space-sm); }

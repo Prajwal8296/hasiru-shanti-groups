@@ -9,3 +9,5 @@ apps/site/test-results/
 .env
 .env.*
 !.env.example
+
+apps/site/.debug-mobile/

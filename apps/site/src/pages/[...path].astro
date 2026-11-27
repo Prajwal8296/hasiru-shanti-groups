@@ -86,7 +86,7 @@ const title = base === '' ? t.homeH1 : (seedSection?.title ?? pageTitle(base, lo
 </BaseLayout>
 
 <style>
-  .wrap { max-width: var(--content-max); margin: 0 auto; padding: var(--space-2xl) var(--space-md); }
+  .wrap { max-width: var(--content-max); margin: 0 auto; padding: calc(var(--header-h) + var(--hgap)) var(--gut) var(--padb); }
   ul { list-style: none; padding: 0; display: grid; gap: var(--space-md); }
   a, .placeholder { min-height: var(--touch-min); }
   .sent-note { border: 1px solid var(--color-success); background: var(--color-success-bg); color: var(--color-success-ink); padding: var(--space-md); border-radius: var(--r-sm); font-weight: 500; animation: hs-enter var(--duration-default) ease-out both; }

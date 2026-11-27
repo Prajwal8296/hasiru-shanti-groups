@@ -16,7 +16,10 @@ const noticesLabel = locale === 'kn' ? 'ಸೂಚನೆಗಳು' : locale === '
 <header class="nav">
   <div class="utility">
     <div class="wrap utility-inner">
-      <a href={localizedPath('notices', locale)}>{noticesLabel} / Notices</a>
+      <a href={localizedPath('notices', locale)}>
+        <span class="notices-long">{noticesLabel} / Notices</span>
+        <span class="notices-short">{noticesLabel}</span>
+      </a>
       <Search />
       <nav aria-label="Language" class="langs">
         <a href={localizedPath(base, 'kn')} lang="kn">ಕನ್ನಡ</a>
@@ -33,15 +36,55 @@ const noticesLabel = locale === 'kn' ? 'ಸೂಚನೆಗಳು' : locale === '
     </a>
     <EntityNav entity={entity} locale={locale} />
     <a class="btn btn--primary nav-action" href={localizedPath('contact', locale)}>Contact us</a>
+    <button class="nav-toggle" type="button" aria-label="Open section menu" aria-expanded="false" aria-controls="mobile-sections">
+      <span aria-hidden="true">☰</span>
+    </button>
+  </div>
+  <div class="mobile-sections" id="mobile-sections" hidden>
+    <nav aria-label="Sections">
+      <a href={localizedPath('cooperative', locale)}>Co-operative Society</a>
+      <a href={localizedPath('trust', locale)}>Trust</a>
+      <a href={localizedPath('company', locale)}>Company</a>
+      <a href={localizedPath('notices', locale)}>{noticesLabel}</a>
+      <a href={localizedPath('contact', locale)}>Contact</a>
+    </nav>
   </div>
 </header>
+
+<script>
+  const toggle = document.querySelector<HTMLButtonElement>('.nav-toggle');
+  const panel = document.querySelector<HTMLElement>('#mobile-sections');
+  if (toggle && panel) {
+    const close = () => {
+      panel.hidden = true;
+      toggle.setAttribute('aria-expanded', 'false');
+      toggle.setAttribute('aria-label', 'Open section menu');
+    };
+    toggle.addEventListener('click', () => {
+      const open = panel.hidden;
+      panel.hidden = !open;
+      toggle.setAttribute('aria-expanded', String(open));
+      toggle.setAttribute('aria-label', open ? 'Close section menu' : 'Open section menu');
+    });
+    panel.querySelectorAll('a').forEach((link) => link.addEventListener('click', close));
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && !panel.hidden) close();
+    });
+  }
+</script>
 
 <style>
   .nav { position: fixed; inset: 0 0 auto; z-index: 10; background: var(--color-card); border-bottom: var(--hairline); }
   .utility { background: var(--color-surface); border-bottom: var(--hairline); }
   .utility-inner { display: flex; justify-content: space-between; align-items: center; gap: var(--space-md); min-height: 40px; font-size: var(--t-small); }
-  .utility a, .langs a { display: inline-flex; align-items: center; min-height: var(--touch-min); }
+  .utility a, .langs a { display: inline-flex; align-items: center; min-height: 40px; white-space: nowrap; }
+  .notices-short { display: none; }
   .langs { display: flex; gap: var(--space-lg); }
+  @media (max-width: 700px) {
+    .notices-long { display: none; }
+    .notices-short { display: inline; }
+    .langs { gap: var(--space-md); }
+  }
   .nav-inner { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: var(--space-lg); min-height: var(--nav); max-width: 100%; }
   .nav-inner > * { min-width: 0; }
   .brand { display: inline-flex; align-items: center; gap: var(--space-sm); font: 500 0.9375rem/1.2 var(--font-heading); letter-spacing: var(--display-tracking); color: var(--color-foreground); text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -51,7 +94,16 @@ const noticesLabel = locale === 'kn' ? 'ಸೂಚನೆಗಳು' : locale === '
     .nav-inner { grid-template-columns: 1fr auto; }
     .nav-action { display: none; }
   }
+  .nav-toggle { display: none; }
+  .mobile-sections { position: absolute; inset-inline: 0; top: 100%; background: var(--color-card); border-bottom: var(--hairline); padding: var(--space-sm) var(--gut) var(--space-md); }
+  .mobile-sections[hidden] { display: none; }
+  .mobile-sections nav { display: grid; }
+  .mobile-sections a { display: flex; align-items: center; min-height: 48px; color: var(--color-foreground); text-decoration: none; border-bottom: var(--hairline); }
+  .mobile-sections a:last-child { border-bottom: 0; }
   @media (max-width: 700px) {
     .utility-inner .site-search { display: none; }
+  }
+  @media (max-width: 639px) {
+    .nav-toggle { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; border: var(--hairline); border-radius: var(--r-sm); background: var(--color-card); color: var(--color-foreground); font-size: 1.125rem; }
   }
 </style>
