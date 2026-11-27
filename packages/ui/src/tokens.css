@@ -142,14 +142,19 @@ img, svg { max-width: 100%; }
 
 .wrap { width: min(100% - 2 * var(--gut), var(--content-max)); margin-inline: auto; }
 .section {
-  height: calc(var(--h, 1) * 100svh);
-  padding-block: calc(var(--header-h) + var(--hgap)) calc(var(--padb) + var(--bar));
+  padding-block: calc(var(--header-h) + var(--space-lg)) var(--space-2xl);
 }
 @media (max-width: 700px) {
   header.nav .utility-inner search.site-search { display: none; }
 }
+@media (max-width: 639px) {
+  .section { padding-block: calc(var(--header-h) + var(--space-md)) var(--space-xl); }
+}
 .ground-surface { background: var(--color-surface); }
-.content-section { padding-block: calc(var(--header-h) + var(--hgap)) var(--padb); }
+.content-section { padding-block: calc(var(--header-h) + var(--space-lg)) var(--space-2xl); }
+@media (max-width: 639px) {
+  .content-section { padding-block: calc(var(--header-h) + var(--space-md)) var(--space-xl); }
+}
 .content-section > .wrap > h1,
 .content-section > .wrap > h2 { margin-top: 0; }
 @media (max-width: 639px) {
@@ -214,9 +219,10 @@ img, svg { max-width: 100%; }
 }
 
 /* Dark footer: the light button is the only filled control on the inverse ground. */
-.site-footer { background: var(--color-inverse-bg); color: var(--color-inverse-ink); }
-.site-footer > .wrap { min-height: 100svh; display: flex; flex-direction: column; }
-.site-footer .directory { margin-top: auto; }
+.site-footer { background: var(--color-inverse-bg); color: var(--color-inverse-ink); padding-block: var(--space-2xl); }
+@media (max-width: 639px) {
+  .site-footer { padding-block: var(--space-xl); }
+}
 .site-footer a { color: var(--color-inverse-ink); }
 .site-footer .btn--secondary {
   background: transparent;

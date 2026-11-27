@@ -93,4 +93,9 @@ const tiles = [
   @media (min-width: 900px) {
     .page-head { grid-template-columns: minmax(0, 1fr) minmax(340px, 0.85fr); gap: var(--space-2xl); }
   }
+  @media (max-width: 639px) {
+    .page-head { gap: var(--space-lg); }
+    .tiles { gap: var(--space-md); margin-top: var(--space-md); }
+    .tile { min-height: 140px; }
+  }
 </style>
