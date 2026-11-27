@@ -1,0 +1,76 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import EntityIdentity from '../components/EntityIdentity.astro';
+import NoticeCard from '../components/NoticeCard.astro';
+import { entities, getEntity } from '../config/entities';
+import { noticeSchema } from '../content.config';
+import { fetchDocuments } from '../lib/sanity';
+import {
+  availableLocales,
+  localizedPath,
+  pageTitle,
+  parsePathname,
+  staticPagePaths,
+  type Locale,
+} from '../lib/routing';
+import { noticesForLocale } from '../lib/notices';
+import { kn } from '../i18n/kn';
+import { en } from '../i18n/en';
+import { hi } from '../i18n/hi';
+
+export function getStaticPaths() {
+  return staticPagePaths().map((path) => ({ params: { path }, props: { path } }));
+}
+
+const { path } = Astro.props;
+const { locale, base } = parsePathname(`/${path}`);
+const entity = getEntity(base);
+const strings: Record<Locale, typeof kn> = { kn, en, hi };
+const t = strings[locale];
+const translated = availableLocales(base).includes(locale);
+const notices = await fetchDocuments('notice', noticeSchema);
+const title = pageTitle(base, locale);
+---
+
+<BaseLayout title={title} entity={entity} locale={locale}>
+  {!translated ? (
+    <section class="wrap">
+      <h1>{t.notYetTranslated}</h1>
+      <p class="fallback-label">Not yet available in this language</p>
+      <p><a href={localizedPath(base, 'kn')} aria-label="Kannada original">{t.kannadaOriginal}</a></p>
+    </section>
+  ) : base === '' ? (
+    <section class="wrap">
+      <h1>Hasiru Shanti Groups</h1>
+      <h2>{t.whichEntity}</h2>
+      <ul>
+        {entities.map((item) => (
+          <li><a href={localizedPath(item.slug, locale)}>{item.legalName}</a></li>
+        ))}
+      </ul>
+    </section>
+  ) : entity ? (
+    <section class="wrap">
+      <h1>{entity.legalName}</h1>
+      <EntityIdentity entity={entity} />
+    </section>
+  ) : base === 'notices' ? (
+    <section class="wrap">
+      <h1>{t.notices}</h1>
+      <ul>
+        {noticesForLocale(notices, locale).map((notice) => <li><NoticeCard notice={notice} /></li>)}
+      </ul>
+    </section>
+  ) : (
+    <section class="wrap">
+      <h1>{title}</h1>
+      <p class="placeholder">TODO_CLIENT: publish verified content for this section.</p>
+    </section>
+  )}
+</BaseLayout>
+
+<style>
+  .wrap { max-width: var(--content-max); margin: 0 auto; padding: var(--space-2xl) var(--space-md); }
+  ul { list-style: none; padding: 0; display: grid; gap: var(--space-md); }
+  a, .placeholder { min-height: var(--touch-min); }
+</style>
