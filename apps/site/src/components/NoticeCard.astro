@@ -1,0 +1,24 @@
+---
+import type { Notice } from '../content.config';
+interface Props { notice: Notice }
+const { notice } = Astro.props;
+---
+
+<article class="notice-card">
+  <p class="meta">
+    <span class="entity-tag">{notice.entity}</span>
+    <time datetime={notice.date}>{notice.date}</time>
+    {notice.pinned && <span class="pinned">Pinned</span>}
+  </p>
+  <h3>{notice.title}</h3>
+  {notice.attachment && <a href={notice.attachment}>Download attachment</a>}
+</article>
+
+<style>
+  .notice-card { border: 1px solid var(--color-border); border-radius: var(--radius-md); padding: var(--space-md); background: var(--color-card); }
+  h3 { margin: var(--space-sm) 0; font-size: 1rem; }
+  .meta { display: flex; gap: var(--space-md); flex-wrap: wrap; margin: 0; font-size: 0.8125rem; color: var(--color-muted-foreground); }
+  .entity-tag { text-transform: uppercase; letter-spacing: 0.06em; color: var(--color-primary); font-weight: 700; }
+  .pinned { color: var(--color-accent); font-weight: 700; }
+  a { display: inline-flex; align-items: center; min-height: var(--touch-min); }
+</style>

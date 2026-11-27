@@ -11,11 +11,13 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
+    "@hasiru/ui": "workspace:*",
     "@astrojs/sitemap": "^3.7.0",
     "astro": "^5.16.0",
     "zod": "^4.1.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.56.0",
     "vitest": "^3.2.0"
   }
 }

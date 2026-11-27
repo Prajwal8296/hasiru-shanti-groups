@@ -1,15 +1,37 @@
 ---
-const title = 'Hasiru Shanti Groups';
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { entities } from '../config/entities';
 ---
 
-<!doctype html>
-<html lang="kn">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>{title}</title>
-  </head>
-  <body>
-    <h1>{title}</h1>
-  </body>
-</html>
+<BaseLayout title="Hasiru Shanti Groups">
+  <div class="wrap">
+    <h1>Hasiru Shanti Groups</h1>
+    <p class="lead">One family, three registered organisations. These are legally separate bodies with different regulators and different responsibilities.</p>
+
+    <section aria-labelledby="chooser">
+      <h2 id="chooser">Which one do you need?</h2>
+      <ul class="choices">
+        <li><a href="/cooperative/">Savings, loans or membership — Co-operative Society</a></li>
+        <li><a href="/trust/">Support, schemes or donations — Trust</a></li>
+        <li><a href="/company/">Services, business or employment — Company</a></li>
+      </ul>
+    </section>
+
+    <p class="note">Your deposits are with the Society, not the Trust or the Company.</p>
+
+    <ul class="entities">
+      {entities.map((entity) => (
+        <li><a href={`/${entity.slug}/`}>{entity.legalName}</a></li>
+      ))}
+    </ul>
+  </div>
+</BaseLayout>
+
+<style>
+  .wrap { max-width: var(--content-max); margin: 0 auto; padding: var(--space-2xl) var(--space-md); }
+  .lead { max-width: 60ch; font-size: 1.125rem; }
+  .choices, .entities { list-style: none; padding: 0; display: grid; gap: var(--space-md); }
+  .choices a, .entities a { display: flex; align-items: center; min-height: var(--touch-min); padding: var(--space-md); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-card); text-decoration: none; }
+  .choices a:hover, .entities a:hover { border-color: var(--color-primary); }
+  .note { margin-top: var(--space-xl); font-weight: 600; }
+</style>

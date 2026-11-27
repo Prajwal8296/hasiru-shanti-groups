@@ -1,0 +1,27 @@
+---
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import EntityIdentity from '../../components/EntityIdentity.astro';
+import { entities } from '../../config/entities';
+
+export function getStaticPaths() {
+  return entities.map((entity) => ({
+    params: { entity: entity.slug },
+    props: { entity },
+  }));
+}
+
+const { entity } = Astro.props;
+---
+
+<BaseLayout title={entity.legalName} entity={entity}>
+  <div class="wrap">
+    <h1>{entity.legalName}</h1>
+    <p class="lead">One family, three registered organisations. This section covers the {entity.slug}.</p>
+    <EntityIdentity entity={entity} />
+  </div>
+</BaseLayout>
+
+<style>
+  .wrap { max-width: var(--content-max); margin: 0 auto; padding: var(--space-2xl) var(--space-md); }
+  .lead { max-width: 60ch; margin-bottom: var(--space-xl); }
+</style>

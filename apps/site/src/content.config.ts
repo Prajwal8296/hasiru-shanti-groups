@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+/** Astro requires this export; content is fetched from Sanity at build time. */
+export const collections = {};
+
 const locale = z.enum(['kn', 'en', 'hi']);
 const entitySlug = z.enum(['cooperative', 'trust', 'company']);
 

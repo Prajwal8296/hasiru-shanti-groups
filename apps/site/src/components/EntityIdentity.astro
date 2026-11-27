@@ -1,0 +1,28 @@
+---
+import type { Entity } from '../config/entities';
+interface Props { entity: Entity }
+const { entity } = Astro.props;
+---
+
+<aside class="entity-identity" aria-label="Legal identity">
+  <p class="eyebrow">Registered organisation</p>
+  <p class="name">{entity.legalName}</p>
+  <dl>
+    <dt>Registration no.</dt><dd>{entity.registrationNo}</dd>
+    <dt>Regulator</dt><dd>{entity.regulator}</dd>
+    <dt>Registered office</dt><dd>{entity.registeredAddress}</dd>
+    <dt>Phone</dt><dd>{entity.phone}</dd>
+    <dt>Grievance officer</dt><dd>{entity.grievanceOfficer}</dd>
+  </dl>
+  <p class="disclaimer">{entity.disclaimer}</p>
+</aside>
+
+<style>
+  .entity-identity { border: 1px solid var(--color-border); border-radius: var(--radius-md); padding: var(--space-lg); background: var(--color-card); }
+  .eyebrow { margin: 0; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--color-muted-foreground); }
+  .name { margin: var(--space-sm) 0 var(--space-md); font-family: var(--font-heading); font-weight: 700; font-size: 1.125rem; }
+  dl { display: grid; grid-template-columns: minmax(120px, auto) 1fr; gap: var(--space-sm) var(--space-md); margin: 0; }
+  dt { font-weight: 600; color: var(--color-muted-foreground); }
+  dd { margin: 0; overflow-wrap: anywhere; }
+  .disclaimer { margin-top: var(--space-md); padding-top: var(--space-md); border-top: 1px solid var(--color-border); font-size: 0.875rem; }
+</style>
