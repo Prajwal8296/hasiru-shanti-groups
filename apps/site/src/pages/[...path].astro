@@ -2,7 +2,9 @@
 import BaseLayout from '../layouts/BaseLayout.astro';
 import EntityIdentity from '../components/EntityIdentity.astro';
 import NoticeCard from '../components/NoticeCard.astro';
+import ComplianceContent from '../components/ComplianceContent.astro';
 import { entities, getEntity } from '../config/entities';
+import { getSeedSection } from '../lib/seedContent';
 import { noticeSchema } from '../content.config';
 import { fetchDocuments } from '../lib/sanity';
 import {
@@ -29,7 +31,8 @@ const strings: Record<Locale, typeof kn> = { kn, en, hi };
 const t = strings[locale];
 const translated = availableLocales(base).includes(locale);
 const notices = await fetchDocuments('notice', noticeSchema);
-const title = pageTitle(base, locale);
+const seedSection = getSeedSection(base);
+const title = seedSection?.title ?? pageTitle(base, locale);
 ---
 
 <BaseLayout title={title} entity={entity} locale={locale}>
@@ -60,6 +63,10 @@ const title = pageTitle(base, locale);
       <ul>
         {noticesForLocale(notices, locale).map((notice) => <li><NoticeCard notice={notice} /></li>)}
       </ul>
+    </section>
+  ) : seedSection ? (
+    <section class="wrap">
+      <ComplianceContent section={seedSection} />
     </section>
   ) : (
     <section class="wrap">

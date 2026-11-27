@@ -1,0 +1,36 @@
+---
+import type { SeedSection } from '../lib/seedContent';
+interface Props { section: SeedSection }
+const { section } = Astro.props;
+---
+
+<article class="compliance">
+  <h1>{section.title}</h1>
+  {section.blocks.map((block) => (
+    <section class="block">
+      <h2>{block.heading}</h2>
+      {block.items && (
+        <ul>
+          {block.items.map((item) => <li>{item}</li>)}
+        </ul>
+      )}
+      {block.links && (
+        <ul class="links">
+          {block.links.map((link) => (
+            <li><a href={link.href} rel="noopener noreferrer" target="_blank">{link.label}</a></li>
+          ))}
+        </ul>
+      )}
+    </section>
+  ))}
+</article>
+
+<style>
+  .compliance { max-width: 70ch; }
+  .block { margin-top: var(--space-xl); }
+  h2 { font-size: 1.125rem; }
+  ul { padding-left: var(--space-lg); }
+  li { margin-bottom: var(--space-sm); }
+  .links { list-style: none; padding: 0; display: flex; gap: var(--space-md); flex-wrap: wrap; }
+  a { display: inline-flex; align-items: center; min-height: var(--touch-min); }
+</style>
