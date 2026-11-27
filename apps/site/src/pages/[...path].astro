@@ -5,6 +5,7 @@ import NoticeCard from '../components/NoticeCard.astro';
 import ComplianceContent from '../components/ComplianceContent.astro';
 import ContactForm from '../components/ContactForm.astro';
 import Calculator from '../components/Calculator.astro';
+import HomeContent from '../components/HomeContent.astro';
 import { entities, getEntity } from '../config/entities';
 import { getSeedSection } from '../lib/seedContent';
 import { noticeSchema, pageSchema } from '../content.config';
@@ -36,7 +37,7 @@ const notices = await fetchDocuments('notice', noticeSchema);
 const cmsPages = await fetchDocuments('page', pageSchema);
 const cmsPage = cmsPages.find((page) => page.slug === base && page.locale === locale);
 const seedSection = getSeedSection(base);
-const title = seedSection?.title ?? pageTitle(base, locale);
+const title = base === '' ? t.homeH1 : (seedSection?.title ?? pageTitle(base, locale));
 ---
 
 <BaseLayout title={title} entity={entity} locale={locale}>
@@ -47,15 +48,7 @@ const title = seedSection?.title ?? pageTitle(base, locale);
       <p><a href={localizedPath(base, 'kn')} aria-label="Kannada original">{t.kannadaOriginal}</a></p>
     </section>
   ) : base === '' ? (
-    <section class="wrap">
-      <h1>Hasiru Shanti Groups</h1>
-      <h2>{t.whichEntity}</h2>
-      <ul>
-        {entities.map((item) => (
-          <li><a href={localizedPath(item.slug, locale)}>{item.legalName}</a></li>
-        ))}
-      </ul>
-    </section>
+    <HomeContent locale={locale} />
   ) : entity && base === entity.slug ? (
     <section class="wrap">
       <h1>{entity.legalName}</h1>
