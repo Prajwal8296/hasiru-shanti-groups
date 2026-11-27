@@ -77,6 +77,9 @@ const title = seedSection?.title ?? pageTitle(base, locale);
     <section class="wrap">
       {entity && base !== entity.slug && <EntityIdentity entity={entity} />}
       <ComplianceContent section={seedSection} />
+      {base === 'contact' && Astro.url.searchParams.get('sent') === '1' && (
+        <p class="sent-note" role="status">Your enquiry is in. We reply within two working days.</p>
+      )}
       {base === 'contact' && <ContactForm />}
     </section>
   ) : (
@@ -93,4 +96,5 @@ const title = seedSection?.title ?? pageTitle(base, locale);
   .wrap { max-width: var(--content-max); margin: 0 auto; padding: var(--space-2xl) var(--space-md); }
   ul { list-style: none; padding: 0; display: grid; gap: var(--space-md); }
   a, .placeholder { min-height: var(--touch-min); }
+  .sent-note { border: 1px solid var(--color-success); background: var(--color-success-bg); color: var(--color-success-ink); padding: var(--space-md); border-radius: var(--r-sm); font-weight: 500; }
 </style>

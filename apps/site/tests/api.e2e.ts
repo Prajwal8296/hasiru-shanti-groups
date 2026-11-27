@@ -31,15 +31,16 @@ test('contact API validates email and entity', async ({ request }) => {
 });
 
 test('contact API rate limits after five requests per minute', async ({ request }) => {
+  const visitorIp = `198.51.100.${Math.floor(Math.random() * 200) + 10}`;
   for (let i = 0; i < 5; i += 1) {
     const response = await request.post('/api/contact', {
-      headers: { 'cf-connecting-ip': '198.51.100.4' },
+      headers: { 'cf-connecting-ip': visitorIp },
       data: valid,
     });
     expect(response.status()).toBe(200);
   }
   const blocked = await request.post('/api/contact', {
-    headers: { 'cf-connecting-ip': '198.51.100.4' },
+    headers: { 'cf-connecting-ip': visitorIp },
     data: valid,
   });
   expect(blocked.status()).toBe(429);

@@ -23,6 +23,19 @@
   --color-destructive: #b3261e;
   --color-on-destructive: #ffffff;
   --color-ring: #0d7480;
+  --color-border-strong: #a9bbc4;
+  --color-success: #0f7b4f;
+  --color-success-bg: #ecfdf3;
+  --color-success-ink: #0b4d32;
+  --color-warning: #8a5300;
+  --color-warning-bg: #fff7e6;
+  --color-warning-ink: #5e3a00;
+  --color-info: #0d5f69;
+  --color-info-bg: #eef8fa;
+
+  --duration-fast: 120ms;
+  --duration-default: 200ms;
+  --duration-slow: 320ms;
 
   --color-inverse-bg: #1f3038;
   --color-inverse-surface: #2c3c44;
@@ -30,19 +43,32 @@
   --color-inverse-muted: #9ea7ab;
 
   /* Type */
-  --font-heading: "Red Hat Display", "Noto Sans Kannada", system-ui, sans-serif;
-  --font-body: "Red Hat Text", "Noto Sans Kannada", system-ui, sans-serif;
+  --font-heading: "IBM Plex Sans", "Noto Sans Kannada", system-ui, sans-serif;
+  --font-body: "IBM Plex Sans", "Noto Sans Kannada", system-ui, sans-serif;
   --display-weight: 400;
-  --display-tracking: -0.025em;
-  --display-tracking-xl: -0.035em;
+  --display-tracking: -0.02em;
+  --display-tracking-xl: -0.03em;
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-base: 1rem;
+  --text-lg: 1.1875rem;
+  --text-xl: 1.4375rem;
+  --text-2xl: 1.75rem;
+  --text-3xl: 2.0625rem;
+  --text-4xl: 2.5rem;
   --t-h1: clamp(2.375rem, 5vw, 4.5rem);
   --t-h2: clamp(1.875rem, 3.4vw, 3rem);
   --t-h3: clamp(1.25rem, 2vw, 1.75rem);
   --t-lead: clamp(1.0625rem, 1.5vw, 1.25rem);
-  --t-body: 1rem;
-  --t-small: 0.875rem;
+  --t-body: var(--text-base);
+  --t-small: var(--text-sm);
   --t-label: 0.8125rem;
   --leading-body: 1.6;
+  --leading-tight: 1.15;
+  --tracking-tight: -0.01em;
+  --tracking-normal: 0;
+  --tracking-wide: 0.015em;
+  --tracking-caps: 0.08em;
   --measure: 62ch;
 
   /* Rhythm */
@@ -99,6 +125,9 @@ h1 { font-size: var(--t-h1); letter-spacing: var(--display-tracking-xl); }
 h2 { font-size: var(--t-h2); }
 h3 { font-size: var(--t-h3); }
 p { max-width: var(--measure); }
+.prose { text-wrap: pretty; }
+.tabular, dd, time { font-variant-numeric: tabular-nums; }
+a, button { cursor: pointer; }
 a { color: var(--color-primary); text-decoration-thickness: 1px; text-underline-offset: 3px; }
 a:hover { color: var(--color-primary-strong); text-decoration-thickness: 2px; }
 img, svg { max-width: 100%; }
@@ -113,6 +142,9 @@ img, svg { max-width: 100%; }
   .utility-inner .site-search { display: none; }
 }
 .ground-surface { background: var(--color-surface); }
+.content-section { padding-block: calc(var(--nav) + var(--hgap)) var(--padb); }
+.content-section > .wrap > h1,
+.content-section > .wrap > h2 { margin-top: 0; }
 @media (max-width: 639px) {
   .section { height: calc(var(--hm, var(--h, 1)) * 100lvh); }
 }
@@ -128,7 +160,7 @@ img, svg { max-width: 100%; }
   font: 500 var(--t-body)/1.2 var(--font-body);
   text-decoration: none;
   cursor: pointer;
-  transition: transform 140ms ease, background-color 140ms ease, border-color 140ms ease;
+  transition: transform var(--duration-fast) ease, background-color var(--duration-fast) ease, border-color var(--duration-fast) ease;
 }
 .btn--primary { background: var(--color-primary); color: var(--color-on-primary); border-color: var(--color-primary); }
 .btn--primary:hover { background: var(--color-primary-strong); color: var(--color-on-primary); transform: translateY(-2px); }

@@ -2,60 +2,111 @@
 import { entities } from '../config/entities';
 ---
 
-<form class="contact-form" method="post" action="/api/contact">
-  <p>
-    <label for="entity">Organisation</label>
-    <select id="entity" name="entity" required>
+<form class="contact-form" method="post" action="/api/contact" novalidate>
+  <p class="field">
+    <label for="cf-entity">Organisation</label>
+    <select id="cf-entity" name="entity" required>
       {entities.map((entity) => <option value={entity.slug}>{entity.slug}</option>)}
     </select>
   </p>
-  <p><label for="name">Name</label><input id="name" name="name" required autocomplete="name" /></p>
-  <p><label for="email">Email</label><input id="email" name="email" type="email" required autocomplete="email" /></p>
-  <p><label for="message">Message</label><textarea id="message" name="message" rows="5" required></textarea></p>
-  <p class="consent">
-    <input id="consent" name="consent" type="checkbox" value="true" required />
-    <label for="consent">I consent to this enquiry being used to respond to me.</label>
+  <p class="field">
+    <label for="cf-name">Name</label>
+    <input id="cf-name" name="name" required autocomplete="name" aria-describedby="cf-name-error" />
+    <span class="field__error" id="cf-name-error" hidden></span>
   </p>
-  <button type="submit">Send enquiry</button>
-  <p class="status" role="status" aria-live="polite"></p>
+  <p class="field">
+    <label for="cf-email">Email</label>
+    <input id="cf-email" name="email" type="email" inputmode="email" autocomplete="email" spellcheck="false" required aria-describedby="cf-email-error" />
+    <span class="field__error" id="cf-email-error" hidden></span>
+  </p>
+  <p class="field">
+    <label for="cf-message">Message</label>
+    <textarea id="cf-message" name="message" rows="5" required aria-describedby="cf-message-error"></textarea>
+    <span class="field__error" id="cf-message-error" hidden></span>
+  </p>
+  <p class="field field--check">
+    <input id="cf-consent" name="consent" type="checkbox" value="true" required aria-describedby="cf-consent-error" />
+    <label for="cf-consent">I consent to this enquiry being used to respond to me.</label>
+    <span class="field__error" id="cf-consent-error" hidden></span>
+  </p>
+  <button class="btn btn--primary" type="submit">Send enquiry</button>
+  <p class="form__status" role="status" aria-live="polite"></p>
 </form>
 
 <script>
   const form = document.querySelector<HTMLFormElement>('.contact-form');
-  form?.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    const status = form.querySelector<HTMLElement>('.status');
-    const data = new FormData(form);
-    const payload = {
-      entity: data.get('entity'),
-      name: data.get('name'),
-      email: data.get('email'),
-      message: data.get('message'),
-      consent: data.get('consent') === 'true',
+  if (form) {
+    const status = form.querySelector<HTMLElement>('.form__status')!;
+    const fields = ['name', 'email', 'message', 'consent'] as const;
+    const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+    const setError = (name: string, message: string) => {
+      const input = form.elements.namedItem(name) as HTMLElement;
+      const error = form.querySelector<HTMLElement>(`#cf-${name}-error`)!;
+      error.textContent = message;
+      error.hidden = !message;
+      if (message) input.setAttribute('aria-invalid', 'true');
+      else input.removeAttribute('aria-invalid');
     };
-    try {
-      const response = await fetch('/api/contact', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      if (status) status.textContent = response.ok
-        ? 'Thank you. Your enquiry has been received.'
-        : 'We could not send your enquiry. Please try again or call us.';
-      if (response.ok) form.reset();
-    } catch {
-      if (status) status.textContent = 'We could not send your enquiry. Please try again or call us.';
-    }
-  });
+
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const data = new FormData(form);
+      const name = String(data.get('name') ?? '').trim();
+      const email = String(data.get('email') ?? '').trim();
+      const message = String(data.get('message') ?? '').trim();
+      const consent = data.get('consent') === 'true';
+
+      const errors: Record<string, string> = {
+        name: name ? '' : 'Write your name.',
+        email: emailPattern.test(email) ? '' : 'Write an email address with an @.',
+        message: message ? '' : 'Write the message you want to send.',
+        consent: consent ? '' : 'Tick the consent box so we can reply.',
+      };
+      for (const field of fields) setError(field, errors[field]);
+      const firstInvalid = fields.find((field) => errors[field]);
+      if (firstInvalid) {
+        status.textContent = `${fields.filter((field) => errors[field]).length} fields need attention.`;
+        (form.elements.namedItem(firstInvalid) as HTMLElement).focus();
+        return;
+      }
+
+      status.textContent = 'Sending…';
+      try {
+        const response = await fetch('/api/contact', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ entity: data.get('entity'), name, email, message, consent }),
+        });
+        if (!response.ok) throw new Error('Request failed');
+        status.textContent = 'Your enquiry is in. We reply within two working days.';
+        form.reset();
+      } catch {
+        status.textContent = 'We could not send your enquiry. Please try again or call us.';
+      }
+    });
+  }
 </script>
 
 <style>
-  .contact-form { max-width: 40rem; }
-  p { display: grid; gap: var(--space-sm); margin-bottom: var(--space-md); }
-  label { font-weight: 600; }
-  input, select, textarea { font: inherit; padding: var(--space-sm); border: 1px solid var(--color-border); border-radius: var(--radius-sm); min-height: var(--touch-min); background: var(--color-card); color: var(--color-foreground); }
-  .consent { display: flex; gap: var(--space-sm); align-items: center; }
-  .consent input { min-height: auto; width: 1.25rem; height: 1.25rem; }
-  button { min-height: var(--touch-min); padding: var(--space-sm) var(--space-lg); border: 0; border-radius: var(--radius-sm); background: var(--color-primary); color: var(--color-on-primary); font: inherit; cursor: pointer; }
-  .status { min-height: var(--touch-min); }
+  .contact-form { max-width: 42rem; }
+  .field { display: grid; gap: var(--space-sm); margin: 0 0 var(--space-md); }
+  label { font-size: var(--text-sm); font-weight: 500; }
+  input, select, textarea {
+    font: inherit;
+    padding: var(--space-sm);
+    min-height: var(--touch-min);
+    border: 1px solid var(--color-border-strong);
+    border-radius: var(--r-sm);
+    background: var(--color-card);
+    color: var(--color-foreground);
+  }
+  textarea { resize: vertical; }
+  input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 3px solid var(--color-ring); outline-offset: 2px; }
+  .field--check { display: flex; align-items: center; gap: var(--space-sm); flex-wrap: wrap; }
+  .field--check input { min-height: auto; width: 1.25rem; height: 1.25rem; }
+  .field__error { color: var(--color-destructive); font-size: var(--text-sm); font-weight: 500; }
+  .field__error[hidden] { display: none; }
+  .btn { margin-top: var(--space-sm); }
+  .form__status { min-height: var(--touch-min); margin-top: var(--space-sm); font-weight: 500; }
 </style>

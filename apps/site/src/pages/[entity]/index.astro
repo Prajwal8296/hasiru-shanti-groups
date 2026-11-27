@@ -11,17 +11,82 @@ export function getStaticPaths() {
 }
 
 const { entity } = Astro.props;
+
+const tiles = [
+  {
+    label: 'About and governance',
+    detail: 'Registered details, office bearers and statutory disclosures',
+    href: `/${entity.slug}/about`,
+  },
+  {
+    label: 'Services and schemes',
+    detail: 'What this organisation offers and who can use it',
+    href: `/${entity.slug}/services`,
+  },
+  {
+    label: 'Documents and notices',
+    detail: 'Forms, reports, rates and current announcements',
+    href: '/documents/',
+  },
+];
 ---
 
-<BaseLayout title={entity.legalName} entity={entity}>
-  <div class="wrap">
-    <h1>{entity.legalName}</h1>
-    <p class="lead">One family, three registered organisations. This section covers the {entity.slug}.</p>
-    <EntityIdentity entity={entity} />
-  </div>
+<BaseLayout title={`${entity.legalName}: registered organisation in the Hasiru Shanti group`} entity={entity}>
+  <section class="content-section">
+    <div class="wrap">
+      <div class="page-head">
+        <div>
+          <p class="eyebrow">Registered organisation</p>
+          <h1>{entity.legalName}</h1>
+          <p class="lede">One family, three registered organisations. Each body has its own registration, regulator and grievance route.</p>
+          <div class="btn-row">
+            <a class="btn btn--primary" href="/contact/">Send an enquiry</a>
+            <a class="btn btn--secondary" href="/verify/">Verify registrations</a>
+          </div>
+        </div>
+        <EntityIdentity entity={entity} />
+      </div>
+    </div>
+  </section>
+
+  <section class="content-section ground-surface">
+    <div class="wrap">
+      <h2>What you can find here</h2>
+      <div class="tiles">
+        {tiles.map((tile) => (
+          <a class="tile" href={tile.href}>
+            <span class="tile-label">{tile.label}</span>
+            <span class="tile-detail">{tile.detail}</span>
+            <span class="tile-arrow" aria-hidden="true">→</span>
+          </a>
+        ))}
+      </div>
+    </div>
+  </section>
 </BaseLayout>
 
 <style>
-  .wrap { max-width: var(--content-max); margin: 0 auto; padding: var(--space-2xl) var(--space-md); }
-  .lead { max-width: 60ch; margin-bottom: var(--space-xl); }
+  .page-head { display: grid; gap: var(--space-2xl); align-items: start; }
+  .page-head h1 { max-width: 18ch; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: var(--space-lg); margin-top: var(--space-xl); }
+  .tile {
+    position: relative;
+    display: grid;
+    gap: var(--space-sm);
+    min-height: 168px;
+    padding: var(--space-lg);
+    border: 1px solid var(--color-border-strong);
+    border-radius: var(--r-md);
+    background: var(--color-card);
+    color: var(--color-foreground);
+    text-decoration: none;
+    transition: transform var(--duration-default) ease, border-color var(--duration-default) ease;
+  }
+  .tile:hover { transform: translateY(-2px); border-color: var(--color-primary); color: var(--color-foreground); }
+  .tile-label { font: 500 1.0625rem/1.3 var(--font-heading); letter-spacing: var(--display-tracking); }
+  .tile-detail { color: var(--color-muted-foreground); font-size: var(--text-sm); }
+  .tile-arrow { position: absolute; right: var(--space-lg); bottom: var(--space-sm); color: var(--color-primary); font-size: 1.25rem; }
+  @media (min-width: 900px) {
+    .page-head { grid-template-columns: minmax(0, 1fr) minmax(340px, 0.85fr); gap: var(--space-2xl); }
+  }
 </style>

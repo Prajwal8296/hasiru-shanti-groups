@@ -86,5 +86,13 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
     console.info(`[contact] ${entity} enquiry to ${inbox}\n${body}`);
   }
 
+  // A plain HTML form submission gets a rendered acknowledgement instead of JSON.
+  if (
+    contentType.includes('application/x-www-form-urlencoded') &&
+    (request.headers.get('accept') ?? '').includes('text/html')
+  ) {
+    return new Response(null, { status: 303, headers: { Location: '/contact/?sent=1' } });
+  }
+
   return json({ ok: true }, 200);
 };
