@@ -1,0 +1,4 @@
+Contact: mailto:TODO_CLIENT-security-contact@hasirushanti.example
+Expires: 2027-12-31T00:00:00Z
+Preferred-Languages: kn, en, hi
+Canonical: https://hasirushanti.example/.well-known/security.txt
