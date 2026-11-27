@@ -14,10 +14,12 @@
   const results = document.querySelector<HTMLUListElement>('.search-results');
   let pagefind: any;
 
-  const bundle = new URL('/pagefind/pagefind.js', window.location.origin).href;
-  import(/* @vite-ignore */ bundle)
-    .then((module) => { pagefind = (module as any).default ?? module; })
-    .catch(() => { /* Pagefind is generated at build time only */ });
+  if (import.meta.env.PROD) {
+    const bundle = new URL('/pagefind/pagefind.js', window.location.origin).href;
+    import(/* @vite-ignore */ bundle)
+      .then((module) => { pagefind = (module as any).default ?? module; })
+      .catch(() => { /* Search index is optional */ });
+  }
 
   let timer: ReturnType<typeof setTimeout>;
   input?.addEventListener('input', () => {
