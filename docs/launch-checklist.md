@@ -7,7 +7,7 @@
 1. **legal publisher / data fiduciary** — which entity is accountable for site-wide collection (privacy notice, Grievance Officer, domain owner, JSON-LD Organization).
 2. **Legal sign-off owner** — who approves statutory claims, and the fact-specific **RTI** public-authority determination.
 3. **CERT-In Point of Contact** — named and registered before launch; the incident runbook is a template until then.
-4. **Document corpus** — born-digital vs scanned Kannada PDFs, volume/size, and any old domain or social pages needing redirects.
+4. **document corpus** — born-digital vs scanned Kannada PDFs, volume/size, and any old domain or social pages needing redirects.
 5. **CMS preference** — managed Sanity (current call) or self-hosted Directus under the Open Innovation Grant.
 
 Also required: exact legal names, registration numbers, regulators and addresses for all three entities; whether the society holds an RBI banking licence (the site currently states it does not); trust 12A/80G/NGO Darpan/FCRA details; company CIN and whether CSR/POSH apply; domain, logo, real photographs, notices/reports and working contact channels.
