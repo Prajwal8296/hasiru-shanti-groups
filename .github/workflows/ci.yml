@@ -36,5 +36,8 @@ jobs:
     environment: production
     steps:
       - uses: actions/checkout@v4
-      - name: Deploy
-        run: echo "Deploy to Cloudflare Pages via the connected Git integration."
+      # Cloudflare Pages deploys from main via its Git integration after this
+      # workflow passes. It does not honour GitHub environment reviewers;
+      # configure a branch protection rule and required reviewers instead.
+      - name: Deployment handoff
+        run: echo "Cloudflare Pages Git integration deploys main after CI passes."

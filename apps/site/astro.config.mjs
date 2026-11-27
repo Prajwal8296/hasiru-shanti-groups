@@ -8,6 +8,9 @@ export default defineConfig({
   site,
   output: 'static',
   adapter: node({ mode: 'standalone' }),
+  // The contact endpoint performs its own same-origin check so that plain HTML
+  // form submissions (no JavaScript) work for low-bandwidth visitors.
+  security: { checkOrigin: false },
   i18n: {
     defaultLocale: 'kn',
     locales: ['kn', 'en', 'hi'],

@@ -1,4 +1,5 @@
 ---
+import { emi } from '../lib/calculators';
 // Client-side estimate only; no data leaves the browser.
 ---
 
@@ -15,6 +16,8 @@
 </section>
 
 <script>
+import { emi } from '../lib/calculators';
+
   const calculator = document.querySelector<HTMLElement>('.calculator');
   if (calculator) {
     const principal = calculator.querySelector<HTMLInputElement>('#principal')!;
@@ -26,10 +29,8 @@
       const p = Number(principal.value) || 0;
       const r = Number(rate.value) || 0;
       const n = Number(months.value) || 0;
-      const monthly = r / 12 / 100;
-      const factor = Math.pow(1 + monthly, n);
-      const emi = monthly === 0 || n === 0 ? 0 : (p * monthly * factor) / (factor - 1);
-      result.textContent = n > 0 ? `Estimated monthly payment: ₹${emi.toFixed(2)}` : '';
+      const value = emi(p, r, n);
+      result.textContent = n > 0 ? `Estimated monthly payment: ₹${value.toFixed(2)}` : '';
     };
 
     [principal, rate, months].forEach((input) => input.addEventListener('input', update));

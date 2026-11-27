@@ -3,7 +3,7 @@ export const entityType = {
   title: 'Legal entity',
   type: 'document',
   fields: [
-    { name: 'slug', title: 'Slug', type: 'string', validation: (Rule: any) => Rule.required() },
+    { name: 'slug', title: 'Slug', type: 'slug', validation: (Rule: any) => Rule.required() },
     { name: 'legalName', title: 'Registered legal name', type: 'string', validation: (Rule: any) => Rule.required() },
     { name: 'registrationNo', title: 'Registration number', type: 'string', validation: (Rule: any) => Rule.required() },
     { name: 'registrationAuthority', title: 'Registration authority', type: 'string' },

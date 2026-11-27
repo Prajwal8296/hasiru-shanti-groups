@@ -11,7 +11,7 @@ test('co-operative compliance content is published', async ({ page }) => {
 
 test('trust compliance content is published', async ({ page }) => {
   await page.goto('/trust/governance/');
-  await expect(page.getByText(/trustees/i)).toBeVisible();
+  await expect(page.getByRole('heading', { name: /trustees/i })).toBeVisible();
   await expect(page.getByText(/12A/i)).toBeVisible();
   await expect(page.getByText(/80G/i)).toBeVisible();
   await expect(page.getByText(/NGO Darpan/i)).toBeVisible();
@@ -19,7 +19,7 @@ test('trust compliance content is published', async ({ page }) => {
 
 test('company compliance content is published', async ({ page }) => {
   await page.goto('/company/governance/');
-  await expect(page.getByText(/CIN/i)).toBeVisible();
+  await expect(page.getByText(/CIN/i).first()).toBeVisible();
   await expect(page.getByText(/MGT-7/i)).toBeVisible();
   await expect(page.getByRole('heading', { name: /CSR/i })).toBeVisible();
   await expect(page.getByText(/POSH/i)).toBeVisible();

@@ -36,6 +36,11 @@ describe('Sanity schema types', () => {
     expect(locale?.options?.list).toEqual(['kn', 'en', 'hi']);
   });
 
+  it('entity slug is a Sanity slug so entity desks can filter by it', () => {
+    const slug = entityType.fields.find((field) => field.name === 'slug') as { type: string };
+    expect(slug.type).toBe('slug');
+  });
+
   it('notice type has the fields the site renders', () => {
     expect(fieldNames(noticeType)).toEqual([
       'title',

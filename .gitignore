@@ -4,6 +4,7 @@ dist/
 .superpowers/
 .turbo/
 *.log
+apps/site/test-results/
 .DS_Store
 .env
 .env.*

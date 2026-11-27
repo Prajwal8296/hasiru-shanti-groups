@@ -40,7 +40,7 @@ export const entities: Entity[] = [
       { label: 'Notices', href: '/notices/' },
     ],
     disclaimer:
-      'This is a separate registered co-operative society. It is not a bank unless it holds an RBI banking licence, and deposits are not insured unless explicitly verified.',
+      'This is a separate registered co-operative society. It is not a bank. Deposits are not insured.',
   },
   {
     slug: 'trust',
@@ -62,7 +62,7 @@ export const entities: Entity[] = [
       { label: 'Notices', href: '/notices/' },
     ],
     disclaimer:
-      'This is a separate registered trust. Donations and schemes are handled by the trust, not by the co-operative society or the company.',
+      'This is a separate registered trust. Donations and schemes are handled by the trust, not by the co-operative society or the company. It is not a bank and deposits are not insured.',
   },
   {
     slug: 'company',

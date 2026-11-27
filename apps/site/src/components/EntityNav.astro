@@ -1,8 +1,9 @@
 ---
 import { entities, type Entity } from '../config/entities';
+import { localizedPath, type Locale } from '../lib/routing';
 
-interface Props { entity?: Entity }
-const { entity } = Astro.props;
+interface Props { entity?: Entity; locale?: Locale }
+const { entity, locale = 'kn' } = Astro.props;
 const items = entity
   ? entity.nav
   : entities.map((item) => ({ label: item.legalName, href: `/${item.slug}/` }));
@@ -11,7 +12,7 @@ const items = entity
 <nav class="entity-nav" aria-label={entity ? `${entity.slug} section` : 'Organisations'}>
   <ul>
     {items.map((item) => (
-      <li><a href={item.href}>{item.label}</a></li>
+      <li><a href={localizedPath(item.href, locale)}>{item.label}</a></li>
     ))}
   </ul>
 </nav>

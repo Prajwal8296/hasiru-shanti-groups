@@ -1,4 +1,5 @@
 import { entities } from '../config/entities';
+import { seedSectionKeys } from './seedContent';
 
 export type Locale = 'kn' | 'en' | 'hi';
 export const locales: Locale[] = ['kn', 'en', 'hi'];
@@ -24,8 +25,8 @@ export const UNTRANSLATED: Record<string, Locale[]> = {
 
 export function localizedPath(path: string, locale: Locale): string {
   const clean = path.replace(/^\/+|\/+$/g, '');
-  if (locale === 'kn') return clean ? `/${clean}` : '/';
-  return clean ? `/${locale}/${clean}` : `/${locale}/`;
+  if (locale === 'kn') return clean ? `/${clean}/` : '/';
+  return clean ? `/${locale}/${clean}/` : `/${locale}/`;
 }
 
 export function parsePathname(pathname: string): { locale: Locale; base: string } {
@@ -45,6 +46,19 @@ export function availableLocales(base: string): Locale[] {
   return locales.filter((locale) => !missing.includes(locale));
 }
 
+/** Only subpages an entity actually links to or has seed content for exist. */
+export function subpagesForEntity(slug: string): string[] {
+  const entity = entities.find((item) => item.slug === slug);
+  const fromNav = entity?.nav
+    .map((item) => item.href.replace(/^\/+|\/+$/g, ''))
+    .filter((href) => href.startsWith(`${slug}/`))
+    .map((href) => href.slice(slug.length + 1)) ?? [];
+  const fromSeed = seedSectionKeys
+    .filter((key) => key.startsWith(`${slug}/`))
+    .map((key) => key.slice(slug.length + 1));
+  return [...new Set([...fromNav, ...fromSeed])];
+}
+
 export function staticPagePaths(): string[] {
   const paths: string[] = [];
   const add = (path: string) => {
@@ -53,14 +67,14 @@ export function staticPagePaths(): string[] {
 
   for (const page of SHARED_PAGES) add(page);
   for (const entity of entities) {
-    for (const subpage of ENTITY_SUBPAGES) add(`${entity.slug}/${subpage}`);
+    for (const subpage of subpagesForEntity(entity.slug)) add(`${entity.slug}/${subpage}`);
   }
   for (const locale of ['en', 'hi'] as const) {
     add(locale);
     for (const page of SHARED_PAGES) add(`${locale}/${page}`);
     for (const entity of entities) {
       add(`${locale}/${entity.slug}`);
-      for (const subpage of ENTITY_SUBPAGES) add(`${locale}/${entity.slug}/${subpage}`);
+      for (const subpage of subpagesForEntity(entity.slug)) add(`${locale}/${entity.slug}/${subpage}`);
     }
   }
   return paths;

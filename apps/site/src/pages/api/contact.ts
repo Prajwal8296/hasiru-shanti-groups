@@ -15,11 +15,24 @@ const json = (body: unknown, status: number) =>
 
 export const POST: APIRoute = async ({ request, clientAddress }) => {
   let data: Record<string, unknown>;
+  const contentType = request.headers.get('content-type') ?? '';
+  if (contentType.includes('application/x-www-form-urlencoded')) {
+    const origin = request.headers.get('origin');
+    const expected = process.env.SITE_URL
+      ? new URL(process.env.SITE_URL).origin
+      : new URL(request.url).origin;
+    if (!origin || new URL(origin).origin !== expected) {
+      return json({ error: 'Invalid origin' }, 403);
+    }
+  }
   try {
-    data = (await request.json()) as Record<string, unknown>;
+    data = contentType.includes('application/x-www-form-urlencoded')
+      ? Object.fromEntries(new URLSearchParams(await request.text()))
+      : (await request.json()) as Record<string, unknown>;
   } catch {
     return json({ error: 'Invalid request' }, 400);
   }
+  if (data.consent === 'true') data.consent = true;
 
   const entity = data.entity;
   const name = typeof data.name === 'string' ? data.name.trim() : '';
@@ -37,7 +50,9 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
     return json({ error: 'Invalid request' }, 400);
   }
 
-  if (!allowRequest(`${clientAddress}:${entity}`)) {
+  // Cloudflare supplies the real visitor IP; fall back to the socket address.
+  const visitorIp = request.headers.get('cf-connecting-ip') || clientAddress;
+  if (!allowRequest(visitorIp)) {
     return json({ error: 'Too many requests' }, 429);
   }
 

@@ -1,0 +1,50 @@
+---
+// Progressive enhancement: if the Pagefind bundle is unavailable (e.g. in dev),
+// the field remains a harmless no-op.
+---
+
+<search class="site-search" role="search">
+  <label for="site-search-input">Search this site</label>
+  <input id="site-search-input" type="search" autocomplete="off" placeholder="Search notices and pages" />
+  <ul class="search-results" aria-live="polite"></ul>
+</search>
+
+<script>
+  const input = document.querySelector<HTMLInputElement>('#site-search-input');
+  const results = document.querySelector<HTMLUListElement>('.search-results');
+  let pagefind: any;
+
+  const bundle = new URL('/pagefind/pagefind.js', window.location.origin).href;
+  import(/* @vite-ignore */ bundle)
+    .then((module) => { pagefind = (module as any).default ?? module; })
+    .catch(() => { /* Pagefind is generated at build time only */ });
+
+  let timer: ReturnType<typeof setTimeout>;
+  input?.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      if (!results) return;
+      results.replaceChildren();
+      const query = input.value.trim();
+      if (!query || !pagefind) return;
+      const search = await pagefind.search(query);
+      for (const hit of search.results.slice(0, 5)) {
+        const data = await hit.data();
+        const li = document.createElement('li');
+        const link = document.createElement('a');
+        link.href = data.url;
+        link.textContent = data.meta?.title || data.url;
+        li.append(link);
+        results.append(li);
+      }
+    }, 200);
+  });
+</script>
+
+<style>
+  .site-search { max-width: var(--content-max); margin: 0 auto; padding: 0 var(--space-md) var(--space-md); display: grid; gap: var(--space-sm); }
+  label { font-weight: 600; }
+  input { font: inherit; padding: var(--space-sm); min-height: var(--touch-min); border: 1px solid var(--color-border); border-radius: var(--radius-sm); max-width: 24rem; }
+  .search-results:empty { display: none; }
+  .search-results { list-style: none; padding: 0; }
+</style>

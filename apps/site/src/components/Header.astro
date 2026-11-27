@@ -1,28 +1,30 @@
 ---
 import type { Entity } from '../config/entities';
 import EntityNav from './EntityNav.astro';
+import { localizedPath, type Locale } from '../lib/routing';
 
 interface Props {
   entity?: Entity;
-  locale?: 'kn' | 'en' | 'hi';
+  locale?: Locale;
+  base?: string;
 }
-const { entity, locale = 'kn' } = Astro.props;
+const { entity, locale = 'kn', base = '' } = Astro.props;
 const noticesLabel = locale === 'kn' ? 'ಸೂಚನೆಗಳು' : locale === 'hi' ? 'सूचनाएँ' : 'Notices';
 ---
 
 <header class="site-header">
   <div class="utility-bar">
-    <a href="/notices/">{noticesLabel} / Notices</a>
+    <a href={localizedPath('notices', locale)}>{noticesLabel} / Notices</a>
     <nav aria-label="Language">
-      <a href="/kn/" lang="kn" aria-current={locale === 'kn' ? 'page' : undefined}>ಕನ್ನಡ</a>
-      <a href="/en/" lang="en" aria-current={locale === 'en' ? 'page' : undefined}>English</a>
-      <a href="/hi/" lang="hi" aria-current={locale === 'hi' ? 'page' : undefined}>हिन्दी</a>
+      <a href={localizedPath(base, 'kn')} lang="kn">ಕನ್ನಡ</a>
+      <a href={localizedPath(base, 'en')} lang="en">English</a>
+      <a href={localizedPath(base, 'hi')} lang="hi">हिन्दी</a>
     </nav>
   </div>
   <div class="brand-bar">
-    <a class="brand" href="/">Hasiru Shanti Groups</a>
+    <a class="brand" href={localizedPath('', locale)}>Hasiru Shanti Groups</a>
   </div>
-  <EntityNav entity={entity} />
+  <EntityNav entity={entity} locale={locale} />
 </header>
 
 <style>

@@ -10,6 +10,7 @@ const valid = {
 
 test('contact API rejects missing consent', async ({ request }) => {
   const response = await request.post('/api/contact', {
+    headers: { 'cf-connecting-ip': '198.51.100.1' },
     data: { ...valid, entity: 'trust', consent: false },
   });
   expect(response.status()).toBe(400);
@@ -17,11 +18,13 @@ test('contact API rejects missing consent', async ({ request }) => {
 
 test('contact API validates email and entity', async ({ request }) => {
   const badEmail = await request.post('/api/contact', {
+    headers: { 'cf-connecting-ip': '198.51.100.2' },
     data: { ...valid, email: 'not-an-email' },
   });
   expect(badEmail.status()).toBe(400);
 
   const badEntity = await request.post('/api/contact', {
+    headers: { 'cf-connecting-ip': '198.51.100.3' },
     data: { ...valid, entity: 'unknown' },
   });
   expect(badEntity.status()).toBe(400);
@@ -29,9 +32,15 @@ test('contact API validates email and entity', async ({ request }) => {
 
 test('contact API rate limits after five requests per minute', async ({ request }) => {
   for (let i = 0; i < 5; i += 1) {
-    const response = await request.post('/api/contact', { data: valid });
+    const response = await request.post('/api/contact', {
+      headers: { 'cf-connecting-ip': '198.51.100.4' },
+      data: valid,
+    });
     expect(response.status()).toBe(200);
   }
-  const blocked = await request.post('/api/contact', { data: valid });
+  const blocked = await request.post('/api/contact', {
+    headers: { 'cf-connecting-ip': '198.51.100.4' },
+    data: valid,
+  });
   expect(blocked.status()).toBe(429);
 });

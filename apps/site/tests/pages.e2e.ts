@@ -48,6 +48,6 @@ test('shared legal pages are not duplicated under entity paths', async ({ page }
 
 test('homepage shows the which-entity chooser', async ({ page }) => {
   await page.goto('/');
-  await expect(page.getByRole('heading', { name: 'Which one do you need?' })).toBeVisible();
-  await expect(page.getByRole('link', { name: /Savings, loans or membership/ })).toBeVisible();
+  await expect(page.getByRole('heading', { name: /Which one do you need|ನಿಮಗೆ ಯಾವ ಸಂಸ್ಥೆ ಬೇಕು/ })).toBeVisible();
+  await expect(page.getByRole('link', { name: /Savings, loans or membership|ಉಳಿತಾಯ, ಸಾಲ/ })).toBeVisible();
 });
