@@ -4,9 +4,13 @@
   "type": "module",
   "version": "0.1.0",
   "scripts": {
-    "dev": "echo 'Sanity Studio configured in Task 3'",
-    "build": "echo 'Sanity Studio configured in Task 3'",
+    "dev": "sanity dev",
+    "build": "sanity build",
     "test": "vitest run"
+  },
+  "dependencies": {
+    "sanity": "^4.0.0",
+    "styled-components": "^6.7.0"
   },
   "devDependencies": {
     "vitest": "^3.2.0"
