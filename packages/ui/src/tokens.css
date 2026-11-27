@@ -1,27 +1,61 @@
-/* Hasiru Shanti Groups — semantic design tokens.
-   Green-forward primary derived from "Hasiru" (green); all on-colour pairs >= 4.5:1. */
+/* Hasiru Shanti Groups — dealt service system.
+   Palette: cool-white-slate (off-white ground, slate ink, one teal accent).
+   Type: Red Hat Display / Red Hat Text, with Noto Sans Kannada for Indic copy.
+   One neutral system, one accent, one radius family, one button shape. */
+
 :root {
-  --color-primary: #166534;
+  /* Palette */
+  --color-primary: #0d7480;
   --color-on-primary: #ffffff;
-  --color-primary-strong: #14532d;
-  --color-secondary: #3e7c59;
+  --color-primary-strong: #0a5760;
+  --color-secondary: #5d6b72;
   --color-on-secondary: #ffffff;
-  --color-accent: #9a3412;
+  --color-accent: #0d7480;
   --color-on-accent: #ffffff;
-  --color-background: #f7faf8;
-  --color-foreground: #14271f;
+  --color-background: #f7f9fa;
+  --color-surface: #ecf0f2;
+  --color-foreground: #1f3038;
   --color-card: #ffffff;
-  --color-card-foreground: #14271f;
-  --color-muted: #e8f1eb;
-  --color-muted-foreground: #42564c;
-  --color-border: #d3e2d9;
-  --color-destructive: #b91c1c;
+  --color-card-foreground: #1f3038;
+  --color-muted: #eef2f4;
+  --color-muted-foreground: #5d6b72;
+  --color-border: #d2dade;
+  --color-destructive: #b3261e;
   --color-on-destructive: #ffffff;
-  --color-ring: #166534;
+  --color-ring: #0d7480;
 
-  --font-heading: "IBM Plex Sans", "Noto Sans Kannada", system-ui, sans-serif;
-  --font-body: "IBM Plex Sans", "Noto Sans Kannada", system-ui, sans-serif;
+  --color-inverse-bg: #1f3038;
+  --color-inverse-surface: #2c3c44;
+  --color-inverse-ink: #f7f9fa;
+  --color-inverse-muted: #9ea7ab;
 
+  /* Type */
+  --font-heading: "Red Hat Display", "Noto Sans Kannada", system-ui, sans-serif;
+  --font-body: "Red Hat Text", "Noto Sans Kannada", system-ui, sans-serif;
+  --display-weight: 400;
+  --display-tracking: -0.025em;
+  --display-tracking-xl: -0.035em;
+  --t-h1: clamp(2.375rem, 5vw, 4.5rem);
+  --t-h2: clamp(1.875rem, 3.4vw, 3rem);
+  --t-h3: clamp(1.25rem, 2vw, 1.75rem);
+  --t-lead: clamp(1.0625rem, 1.5vw, 1.25rem);
+  --t-body: 1rem;
+  --t-small: 0.875rem;
+  --t-label: 0.8125rem;
+  --leading-body: 1.6;
+  --measure: 62ch;
+
+  /* Rhythm */
+  --nav: 72px;
+  --padt: 120px;
+  --padb: 72px;
+  --gut: 80px;
+  --hgap: 48px;
+  --hpadb: 64px;
+  --bar: 0px;
+  --content-max: 1280px;
+
+  /* Spacing scale */
   --space-xs: 4px;
   --space-sm: 8px;
   --space-md: 16px;
@@ -29,81 +63,109 @@
   --space-xl: 32px;
   --space-2xl: 48px;
   --space-3xl: 64px;
+  --space-4xl: 96px;
 
-  --radius-sm: 4px;
-  --radius-md: 8px;
-  --radius-lg: 12px;
-
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05);
-  --shadow-md: 0 4px 6px rgba(0, 0, 0, 0.1);
-  --shadow-lg: 0 10px 15px rgba(0, 0, 0, 0.1);
-
+  /* Radius, hairline, controls */
+  --r-sm: 8px;
+  --r-md: 12px;
+  --r-lg: 20px;
+  --r-btn: 8px;
   --touch-min: 48px;
-  --content-max: 1120px;
-  --text-base: 16px;
-  --leading-body: 1.5;
+  --hairline: 1px solid var(--color-border);
+  --shadow-sm: 0 1px 2px rgba(31, 48, 56, 0.06);
+  --shadow-md: 0 4px 12px rgba(31, 48, 56, 0.08);
 }
 
-*,
-*::before,
-*::after {
-  box-sizing: border-box;
-}
-
-html {
-  font-size: var(--text-base);
-  scroll-behavior: smooth;
-}
-
+*, *::before, *::after { box-sizing: border-box; }
+html { font-size: var(--t-body); scroll-behavior: auto; scroll-padding-top: 0; }
 body {
   margin: 0;
   font-family: var(--font-body);
+  font-size: var(--t-body);
   line-height: var(--leading-body);
   color: var(--color-foreground);
   background: var(--color-background);
+  -webkit-font-smoothing: antialiased;
 }
-
 h1, h2, h3, h4 {
   font-family: var(--font-heading);
-  line-height: 1.2;
-  color: var(--color-primary-strong);
+  font-weight: var(--display-weight);
+  letter-spacing: var(--display-tracking);
+  line-height: 1.15;
+  color: var(--color-foreground);
+  text-wrap: balance;
 }
+h1 { font-size: var(--t-h1); letter-spacing: var(--display-tracking-xl); }
+h2 { font-size: var(--t-h2); }
+h3 { font-size: var(--t-h3); }
+p { max-width: var(--measure); }
+a { color: var(--color-primary); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+a:hover { color: var(--color-primary-strong); text-decoration-thickness: 2px; }
+img, svg { max-width: 100%; }
+:focus-visible { outline: 3px solid var(--color-ring); outline-offset: 3px; }
 
-a {
-  color: var(--color-primary);
-  text-decoration-thickness: 2px;
-  text-underline-offset: 3px;
-}
+.wrap { width: min(100% - 2 * var(--gut), var(--content-max)); margin-inline: auto; }
+.section { padding-block: var(--padt) calc(var(--padb) + var(--bar)); }
+.ground-surface { background: var(--color-surface); }
 
-a:hover {
-  color: var(--color-primary-strong);
-}
-
-:focus-visible {
-  outline: 3px solid var(--color-ring);
-  outline-offset: 2px;
-}
-
-button, a.button, input, select, textarea {
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-height: var(--touch-min);
+  padding: var(--space-sm) var(--space-lg);
+  border-radius: var(--r-btn);
+  border: var(--hairline);
+  font: 500 var(--t-body)/1.2 var(--font-body);
+  text-decoration: none;
+  cursor: pointer;
+  transition: transform 140ms ease, background-color 140ms ease, border-color 140ms ease;
 }
+.btn--primary { background: var(--color-primary); color: var(--color-on-primary); border-color: var(--color-primary); }
+.btn--primary:hover { background: var(--color-primary-strong); color: var(--color-on-primary); transform: translateY(-2px); }
+.btn--primary:active { transform: translateY(0); }
+.btn--secondary { background: transparent; color: var(--color-primary); }
+.btn--secondary:hover { background: var(--color-surface); transform: translateY(-2px); }
+.btn-row { display: flex; gap: var(--space-md); flex-wrap: wrap; }
 
 .skip-link {
   position: absolute;
-  left: -9999px;
+  left: 0;
   top: 0;
   z-index: 100;
+  transform: translateY(-200%);
   padding: var(--space-sm) var(--space-md);
   background: var(--color-primary);
   color: var(--color-on-primary);
 }
+.skip-link:focus { transform: none; }
 
-.skip-link:focus {
-  left: 0;
+.eyebrow { font-size: var(--t-label); font-weight: 500; color: var(--color-muted-foreground); }
+.lede { font-size: var(--t-lead); color: var(--color-foreground); max-width: var(--measure); }
+
+@media (max-width: 639px) {
+  :root {
+    --gut: 24px;
+    --nav: 56px;
+    --padt: 96px;
+    --padb: 48px;
+    --hgap: 24px;
+    --hpadb: 24px;
+  }
+  .btn { display: flex; width: 100%; }
 }
 
+/* Dark footer: the light button is the only filled control on the inverse ground. */
+.site-footer { background: var(--color-inverse-bg); color: var(--color-inverse-ink); }
+.site-footer a { color: var(--color-inverse-ink); }
+.site-footer .btn--primary {
+  background: var(--color-inverse-ink);
+  color: var(--color-inverse-bg);
+  border-color: var(--color-inverse-ink);
+}
+.site-footer .btn--primary:hover { background: #ffffff; color: var(--color-inverse-bg); }
+
 @media (prefers-reduced-motion: reduce) {
-  html { scroll-behavior: auto; }
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;

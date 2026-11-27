@@ -8,10 +8,16 @@ import { availableLocales, localizedPath, parsePathname, type Locale } from '../
 
 interface Props {
   title: string;
+  description?: string;
   entity?: Entity;
   locale?: Locale;
 }
-const { title, entity, locale = 'kn' } = Astro.props;
+const {
+  title,
+  description = 'A single website for the co-operative society, the trust and the company, with clear registration and grievance information.',
+  entity,
+  locale = 'kn',
+} = Astro.props;
 const { base } = parsePathname(Astro.url.pathname);
 const origin = Astro.site ?? new URL('http://localhost:4321');
 const canonical = new URL(localizedPath(base, locale), origin).href;
@@ -35,11 +41,19 @@ const structuredData = {
 ---
 
 <!doctype html>
-<html lang={locale}>
+<html lang={locale} data-type="service" data-radius="soft" data-buttons="block" data-motion="reduced-safe">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="description" content={title} />
+    <meta name="description" content={description} />
+    <link rel="stylesheet" href="/assets/motion/motion.css" />
+    <script src="/assets/moments/moments.js" defer is:inline></script>
+    <meta name="page-type" content="service" />
+    <meta name="site-kind" content="other" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@400;500&family=Red+Hat+Text:wght@400;500&family=Noto+Sans+Kannada:wght@400;500&display=swap" rel="stylesheet" />
+    <meta name="theme-color" content="#f7f9fa" />
     <link rel="canonical" href={canonical} />
     <script type="application/ld+json" is:inline set:html={JSON.stringify(structuredData)} />
     {alternates.map((alt) => <link rel="alternate" hreflang={alt.code} href={alt.href} />)}

@@ -1,0 +1,20 @@
+{
+  "palettes": [
+    "cool-white-slate"
+  ],
+  "types": [
+    "red-hat"
+  ],
+  "dealt": [
+    "red-hat",
+    "newsreader",
+    "hanken"
+  ],
+  "moments": [
+    {
+      "id": "word-highlight",
+      "at": "2026-11-27T07:16:18.726Z",
+      "seed": "e9c53dd3"
+    }
+  ]
+}

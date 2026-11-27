@@ -12,35 +12,39 @@ const { entity, locale = 'kn', base = '' } = Astro.props;
 const noticesLabel = locale === 'kn' ? 'ಸೂಚನೆಗಳು' : locale === 'hi' ? 'सूचनाएँ' : 'Notices';
 ---
 
-<header class="site-header">
-  <div class="utility-bar">
-    <a href={localizedPath('notices', locale)}>{noticesLabel} / Notices</a>
-    <nav aria-label="Language">
-      <a href={localizedPath(base, 'kn')} lang="kn">ಕನ್ನಡ</a>
-      <a href={localizedPath(base, 'en')} lang="en">English</a>
-      <a href={localizedPath(base, 'hi')} lang="hi">हिन्दी</a>
-    </nav>
+<header class="nav">
+  <div class="utility">
+    <div class="wrap utility-inner">
+      <a href={localizedPath('notices', locale)}>{noticesLabel} / Notices</a>
+      <nav aria-label="Language" class="langs">
+        <a href={localizedPath(base, 'kn')} lang="kn">ಕನ್ನಡ</a>
+        <a href={localizedPath(base, 'en')} lang="en">English</a>
+        <a href={localizedPath(base, 'hi')} lang="hi">हिन्दी</a>
+      </nav>
+    </div>
   </div>
-  <div class="brand-bar">
-    <a class="brand" href={localizedPath('', locale)}>Hasiru Shanti Groups</a>
+  <div class="wrap nav-inner">
+    <a class="brand" href={localizedPath('', locale)}>
+      <span class="mark" data-mark="ring" aria-hidden="true"></span>
+      <span>Hasiru Shanti Groups</span>
+    </a>
+    <EntityNav entity={entity} locale={locale} />
+    <a class="btn btn--primary nav-action" href={localizedPath('contact', locale)}>Contact us</a>
   </div>
-  <EntityNav entity={entity} locale={locale} />
 </header>
 
 <style>
-  .site-header { border-bottom: 1px solid var(--color-border); background: var(--color-card); }
-  .utility-bar, .brand-bar {
-    max-width: var(--content-max);
-    margin: 0 auto;
-    padding: var(--space-sm) var(--space-md);
-    display: flex;
-    gap: var(--space-lg);
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
+  .nav { position: sticky; top: 0; z-index: 10; background: var(--color-card); border-bottom: var(--hairline); }
+  .utility { background: var(--color-surface); border-bottom: var(--hairline); }
+  .utility-inner { display: flex; justify-content: space-between; align-items: center; gap: var(--space-md); min-height: 40px; font-size: var(--t-small); }
+  .utility a, .langs a { display: inline-flex; align-items: center; min-height: var(--touch-min); }
+  .langs { display: flex; gap: var(--space-lg); }
+  .nav-inner { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: var(--space-lg); min-height: var(--nav); }
+  .brand { display: inline-flex; align-items: center; gap: var(--space-sm); font: 500 1.125rem/1.2 var(--font-heading); letter-spacing: var(--display-tracking); color: var(--color-foreground); text-decoration: none; }
+  .mark { width: 20px; height: 20px; border: 3px solid var(--color-primary); border-radius: 50%; display: inline-block; }
+  .nav-action { justify-self: end; }
+  @media (max-width: 900px) {
+    .nav-inner { grid-template-columns: 1fr auto; }
+    .nav-action { display: none; }
   }
-  .utility-bar { font-size: 0.875rem; border-bottom: 1px solid var(--color-border); }
-  .utility-bar nav { display: flex; gap: var(--space-md); }
-  .utility-bar a { min-height: var(--touch-min); display: inline-flex; align-items: center; }
-  .brand { font-family: var(--font-heading); font-size: 1.25rem; font-weight: 700; color: var(--color-primary); }
 </style>

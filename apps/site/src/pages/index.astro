@@ -3,35 +3,91 @@ import BaseLayout from '../layouts/BaseLayout.astro';
 import { entities } from '../config/entities';
 ---
 
-<BaseLayout title="Hasiru Shanti Groups">
-  <div class="wrap">
-    <h1>Hasiru Shanti Groups</h1>
-    <p class="lead">ಒಂದು ಕುಟುಂಬ, ಮೂರು ನೋಂದಾಯಿತ ಸಂಸ್ಥೆಗಳು. ಇವು ಬೇರೆ ಬೇರೆ ನಿಯಂತ್ರಕರು ಮತ್ತು ಜವಾಬ್ದಾರಿಗಳನ್ನು ಹೊಂದಿರುವ ಪ್ರತ್ಯೇಕ ಕಾನೂನು ಸಂಸ್ಥೆಗಳಾಗಿವೆ.</p>
+<BaseLayout title="Hasiru Shanti Groups: three registered organisations in Karnataka">
+  <section class="section hero" data-enter>
+    <div class="wrap">
+      <p class="eyebrow">Karnataka · three registered organisations</p>
+      <h1>Three registered organisations in one group</h1>
+      <p class="lede">ಒಂದು ಕುಟುಂಬ, ಮೂರು ನೋಂದಾಯಿತ ಸಂಸ್ಥೆಗಳು. ಪ್ರತಿಯೊಂದಕ್ಕೂ ತನ್ನದೇ ಆದ ನಿಯಂತ್ರಕ ಮತ್ತು ಜವಾಬ್ದಾರಿ ಇದೆ.</p>
+      <div class="btn-row">
+        <a class="btn btn--primary" href="#chooser">Find the right organisation</a>
+        <a class="btn btn--secondary" href="/verify/">Verify registrations</a>
+      </div>
+    </div>
+  </section>
 
-    <section aria-labelledby="chooser">
-      <h2 id="chooser">ನಿಮಗೆ ಯಾವ ಸಂಸ್ಥೆ ಬೇಕು?</h2>
-      <ul class="choices">
-        <li><a href="/cooperative/">ಉಳಿತಾಯ, ಸಾಲ ಅಥವಾ ಸದಸ್ಯತ್ವ — ಸಹಕಾರಿ ಸಂಘ</a></li>
-        <li><a href="/trust/">ಸಹಾಯ, ಯೋಜನೆಗಳು ಅಥವಾ ದೇಣಿಗೆ — ಟ್ರಸ್ಟ್</a></li>
-        <li><a href="/company/">ಸೇವೆಗಳು, ವ್ಯಾಪಾರ ಅಥವಾ ಉದ್ಯೋಗ — ಕಂಪನಿ</a></li>
+  <section class="section statement" data-moment="word-highlight">
+    <div class="wrap">
+      <h2>One group. Three separate legal identities.</h2>
+      <p>Savings and loans sit with the co-operative society. Schemes and donations sit with the trust. Services and employment sit with the company.</p>
+    </div>
+  </section>
+
+  <section class="section ground-surface" id="chooser" aria-labelledby="chooser-heading">
+    <div class="wrap">
+      <h2 id="chooser-heading">ನಿಮಗೆ ಯಾವ ಸಂಸ್ಥೆ ಬೇಕು?</h2>
+      <div class="cards">
+        <a class="card" href="/cooperative/">
+          <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 10 12 4l9 6M5 10v9m14-9v9M3 19h18M9 19v-5h6v5" /></svg>
+          <span class="card-title">Savings, loans or membership</span>
+          <span class="card-body">Co-operative Society</span>
+          <span class="card-arrow" aria-hidden="true">→</span>
+        </a>
+        <a class="card" href="/trust/">
+          <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M12 21s-8-4.5-8-10a4.5 4.5 0 0 1 8-2.8A4.5 4.5 0 0 1 20 11c0 5.5-8 10-8 10Z" /></svg>
+          <span class="card-title">Support, schemes or donations</span>
+          <span class="card-body">Trust</span>
+          <span class="card-arrow" aria-hidden="true">→</span>
+        </a>
+        <a class="card" href="/company/">
+          <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M4 20V6a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v14M3 20h18M9 8h2m-2 4h2m-2 4h2M15 20v-5h4v5" /></svg>
+          <span class="card-title">Services, business or employment</span>
+          <span class="card-body">Company</span>
+          <span class="card-arrow" aria-hidden="true">→</span>
+        </a>
+      </div>
+      <p class="note">ನಿಮ್ಮ ಠೇವಣಿಗಳು ಟ್ರಸ್ಟ್ ಅಥವಾ ಕಂಪನಿಯಲ್ಲಲ್ಲ, ಸಹಕಾರಿ ಸಂಘದಲ್ಲಿವೆ.</p>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="entities-heading">
+    <div class="wrap">
+      <h2 id="entities-heading">The organisations</h2>
+      <ul class="entity-list">
+        {entities.map((entity) => (
+          <li><a href={`/${entity.slug}/`}>{entity.legalName}</a></li>
+        ))}
       </ul>
-    </section>
-
-    <p class="note">ನಿಮ್ಮ ಠೇವಣಿಗಳು ಟ್ರಸ್ಟ್ ಅಥವಾ ಕಂಪನಿಯಲ್ಲಲ್ಲ, ಸಹಕಾರಿ ಸಂಘದಲ್ಲಿವೆ.</p>
-
-    <ul class="entities">
-      {entities.map((entity) => (
-        <li><a href={`/${entity.slug}/`}>{entity.legalName}</a></li>
-      ))}
-    </ul>
-  </div>
+    </div>
+  </section>
 </BaseLayout>
 
 <style>
-  .wrap { max-width: var(--content-max); margin: 0 auto; padding: var(--space-2xl) var(--space-md); }
-  .lead { max-width: 60ch; font-size: 1.125rem; }
-  .choices, .entities { list-style: none; padding: 0; display: grid; gap: var(--space-md); }
-  .choices a, .entities a { display: flex; align-items: center; min-height: var(--touch-min); padding: var(--space-md); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-card); text-decoration: none; }
-  .choices a:hover, .entities a:hover { border-color: var(--color-primary); }
-  .note { margin-top: var(--space-xl); font-weight: 600; }
+  .hero { padding-top: calc(var(--nav) + var(--hgap)); }
+  .hero h1 { max-width: 16ch; }
+  .statement { border-block: var(--hairline); }
+  .statement h2 { max-width: 20ch; }
+  .statement p { font-size: var(--t-lead); color: var(--color-foreground); margin-top: var(--space-lg); }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: var(--space-lg); margin-top: var(--space-2xl); }
+  .card {
+    display: grid;
+    gap: var(--space-sm);
+    position: relative;
+    min-height: 168px;
+    padding: var(--space-lg);
+    background: var(--color-card);
+    border: var(--hairline);
+    border-radius: var(--r-lg);
+    color: var(--color-foreground);
+    text-decoration: none;
+    transition: transform 160ms ease, border-color 160ms ease;
+  }
+  .card:hover { transform: translateY(-2px); border-color: var(--color-primary); color: var(--color-foreground); }
+  .card-icon { width: 32px; height: 32px; color: var(--color-primary); }
+  .card-title { font: 500 1.125rem/1.3 var(--font-heading); letter-spacing: var(--display-tracking); }
+  .card-body { color: var(--color-muted-foreground); }
+  .card-arrow { position: absolute; right: var(--space-lg); bottom: var(--space-lg); color: var(--color-primary); font-size: 1.25rem; }
+  .note { margin-top: var(--space-xl); font-weight: 500; }
+  .entity-list { list-style: none; padding: 0; display: grid; gap: var(--space-md); margin-top: var(--space-xl); }
+  .entity-list a { display: inline-flex; align-items: center; min-height: var(--touch-min); }
 </style>

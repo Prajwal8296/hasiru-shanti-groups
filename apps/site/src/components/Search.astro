@@ -3,11 +3,13 @@
 // the field remains a harmless no-op.
 ---
 
-<search class="site-search" role="search">
-  <label for="site-search-input">Search this site</label>
-  <input id="site-search-input" type="search" autocomplete="off" placeholder="Search notices and pages" />
-  <ul class="search-results" aria-live="polite"></ul>
-</search>
+<div class="wrap">
+  <search class="site-search" role="search">
+    <label for="site-search-input">Search this site</label>
+    <input id="site-search-input" type="search" autocomplete="off" placeholder="Search notices and pages" />
+    <ul class="search-results" aria-live="polite"></ul>
+  </search>
+</div>
 
 <script>
   const input = document.querySelector<HTMLInputElement>('#site-search-input');
@@ -44,7 +46,7 @@
 </script>
 
 <style>
-  .site-search { max-width: var(--content-max); margin: 0 auto; padding: 0 var(--space-md) var(--space-md); display: grid; gap: var(--space-sm); }
+  .site-search { padding-bottom: var(--space-md); display: grid; gap: var(--space-sm); }
   label { font-weight: 600; }
   input { font: inherit; padding: var(--space-sm); min-height: var(--touch-min); border: 1px solid var(--color-border); border-radius: var(--radius-sm); max-width: 24rem; }
   .search-results:empty { display: none; }

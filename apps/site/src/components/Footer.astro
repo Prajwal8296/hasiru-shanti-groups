@@ -5,26 +5,53 @@ const { entity } = Astro.props;
 const year = new Date().getFullYear();
 ---
 
-<footer class="site-footer">
-  <div class="footer-inner">
-    <p><strong>Hasiru Shanti Groups</strong> — one family, three registered organisations.</p>
-    <nav aria-label="Legal and policy pages">
-      <a href="/verify/">Verify registrations</a>
-      <a href="/grievance/">Grievance</a>
-      <a href="/privacy/">Privacy</a>
-      <a href="/terms/">Terms</a>
-      <a href="/accessibility/">Accessibility</a>
-      <a href="/cookie-policy/">Cookies</a>
-    </nav>
-    {entity && <p class="entity-note">You are viewing the {entity.slug} section: {entity.legalName}.</p>}
-    <p class="copyright">© {year} Hasiru Shanti Groups. {entity?.disclaimer ?? 'The umbrella brand is not a legal entity.'}</p>
+<footer class="closing site-footer">
+  <div class="wrap">
+    <div class="close-row">
+      <div>
+        <h2>One group. Three registered organisations.</h2>
+        <p>Choose the right body for savings, support or services.</p>
+      </div>
+      <a class="btn btn--primary" href="/contact/">Send an enquiry</a>
+    </div>
+
+    <div class="directory">
+      <div>
+        <p class="footer-brand">Hasiru Shanti Groups</p>
+        {entity && <p class="entity-note">You are viewing the {entity.slug} section: {entity.legalName}.</p>}
+      </div>
+      <nav aria-label="Legal and policy pages">
+        <a href="/verify/">Verify registrations</a>
+        <a href="/grievance/">Grievance</a>
+        <a href="/privacy/">Privacy</a>
+        <a href="/terms/">Terms</a>
+        <a href="/accessibility/">Accessibility</a>
+        <a href="/cookie-policy/">Cookies</a>
+      </nav>
+    </div>
+
+    <div class="legal">
+      <span>© {year} Hasiru Shanti Groups</span>
+      <span>{entity?.disclaimer ?? 'The umbrella brand is not a legal entity.'}</span>
+    </div>
   </div>
 </footer>
 
 <style>
-  .site-footer { border-top: 1px solid var(--color-border); background: var(--color-card); margin-top: var(--space-3xl); }
-  .footer-inner { max-width: var(--content-max); margin: 0 auto; padding: var(--space-xl) var(--space-md); }
-  nav { display: flex; gap: var(--space-md); flex-wrap: wrap; margin: var(--space-md) 0; }
-  a { display: inline-flex; align-items: center; min-height: var(--touch-min); }
-  .copyright, .entity-note { font-size: 0.875rem; color: var(--color-muted-foreground); }
+  .closing { background: var(--color-inverse-bg); color: var(--color-inverse-ink); margin-top: var(--space-4xl); }
+  .closing :global(h2) { color: var(--color-inverse-ink); font-size: clamp(1.5rem, 2.6vw, 2.25rem); }
+  .closing :global(a) { color: var(--color-inverse-ink); }
+  .closing :global(.btn--primary) { background: var(--color-inverse-ink); color: var(--color-inverse-bg); border-color: var(--color-inverse-ink); }
+  .close-row { display: grid; grid-template-columns: 1fr auto; gap: var(--space-xl); align-items: end; padding-block: var(--space-4xl) var(--space-2xl); border-bottom: 1px solid var(--color-inverse-surface); }
+  .close-row p { color: var(--color-inverse-muted); }
+  .directory { display: grid; grid-template-columns: 1fr auto; gap: var(--space-xl); padding-block: var(--space-2xl); }
+  .directory nav { display: flex; flex-wrap: wrap; gap: var(--space-lg); }
+  .directory a { display: inline-flex; align-items: center; min-height: 44px; }
+  .footer-brand { font: 500 1.25rem/1.2 var(--font-heading); letter-spacing: var(--display-tracking); }
+  .entity-note { color: var(--color-inverse-muted); font-size: var(--t-small); }
+  .legal { display: flex; justify-content: space-between; gap: var(--space-lg); flex-wrap: wrap; padding-bottom: var(--space-2xl); color: var(--color-inverse-muted); font-size: var(--t-small); }
+  .legal span:last-child { max-width: 60ch; }
+  @media (max-width: 639px) {
+    .close-row, .directory { grid-template-columns: 1fr; align-items: start; }
+  }
 </style>

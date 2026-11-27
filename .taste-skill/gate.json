@@ -1,0 +1,50 @@
+{
+ "start": "2026-11-27T07:16:18.691Z",
+ "round": 0,
+ "idle": 0,
+ "errors": 1,
+ "status": "error",
+ "history": [
+  {
+   "at": "2026-11-27T07:21:15.732Z",
+   "mode": "manual",
+   "status": "error",
+   "fails": 0,
+   "round": 0,
+   "reused": false,
+   "stopHookActive": false
+  }
+ ],
+ "max": 3,
+ "marker": {
+  "page": null,
+  "dir": "/Users/prajwalh/Desktop/Website",
+  "kind": "service",
+  "start": "2026-11-27T07:16:18.691Z",
+  "by": "start.mjs",
+  "url": "http://127.0.0.1:4321/",
+  "category": "Credit co-operative, trust and company group",
+  "primary": "Send an enquiry"
+ },
+ "manual": true,
+ "fp": "b9e58e36119142ef",
+ "page": "http://127.0.0.1:4321/",
+ "found": {
+  "fails": [],
+  "warns": [],
+  "crashed": [
+   "the copy (the page showed no <main>, <section> or <h1> to lint)",
+   "consistency.mjs gave no report (exit 1: Error: No Chrome, Edge or Chromium found; set CHROME_PATH.)",
+   "check.mjs could not run (exit 2: no Chrome found (set CHROME_PATH))"
+  ],
+  "seconds": {
+   "consistency": 0,
+   "layout": 0
+  }
+ },
+ "open": [],
+ "waived": [],
+ "warnCount": 0,
+ "note": "the copy (the page showed no <main>, <section> or <h1> to lint); consistency.mjs gave no report (exit 1: Error: No Chrome, Edge or Chromium found; set CHROME_PATH.); check.mjs could not run (exit 2: no Chrome found (set CHROME_PATH))",
+ "at": "2026-11-27T07:21:15.732Z"
+}
