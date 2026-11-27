@@ -12,3 +12,8 @@ export function groupNoticesByEntity(notices: Notice[]): Record<string, Notice[]
 export function noticesForLocale(notices: Notice[], locale: Locale): Notice[] {
   return notices.filter((notice) => notice.locale === locale);
 }
+
+/** Keeps notices belonging to one legal entity and one language. */
+export function filterNotices(notices: Notice[], entity: string, locale: Locale): Notice[] {
+  return notices.filter((notice) => notice.entity === entity && notice.locale === locale);
+}

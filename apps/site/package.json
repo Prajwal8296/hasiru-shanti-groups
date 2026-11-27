@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "astro dev",
     "build": "astro build",
+    "postbuild": "pagefind --site dist/client",
     "preview": "astro preview",
     "test": "vitest run",
     "test:e2e": "playwright test"
@@ -19,6 +20,7 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.56.0",
+    "pagefind": "^1.4.0",
     "vitest": "^3.2.0"
   }
 }

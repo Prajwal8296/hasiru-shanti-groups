@@ -4,6 +4,7 @@ import EntityIdentity from '../components/EntityIdentity.astro';
 import NoticeCard from '../components/NoticeCard.astro';
 import ComplianceContent from '../components/ComplianceContent.astro';
 import ContactForm from '../components/ContactForm.astro';
+import Calculator from '../components/Calculator.astro';
 import { entities, getEntity } from '../config/entities';
 import { getSeedSection } from '../lib/seedContent';
 import { noticeSchema } from '../content.config';
@@ -16,7 +17,7 @@ import {
   staticPagePaths,
   type Locale,
 } from '../lib/routing';
-import { noticesForLocale } from '../lib/notices';
+import { filterNotices } from '../lib/notices';
 import { kn } from '../i18n/kn';
 import { en } from '../i18n/en';
 import { hi } from '../i18n/hi';
@@ -61,9 +62,14 @@ const title = seedSection?.title ?? pageTitle(base, locale);
   ) : base === 'notices' ? (
     <section class="wrap">
       <h1>{t.notices}</h1>
-      <ul>
-        {noticesForLocale(notices, locale).map((notice) => <li><NoticeCard notice={notice} /></li>)}
-      </ul>
+      {entities.map((item) => (
+        <section>
+          <h2>{item.slug}</h2>
+          <ul>
+            {filterNotices(notices, item.slug, locale).map((notice) => <li><NoticeCard notice={notice} /></li>)}
+          </ul>
+        </section>
+      ))}
     </section>
   ) : seedSection ? (
     <section class="wrap">
@@ -74,6 +80,7 @@ const title = seedSection?.title ?? pageTitle(base, locale);
     <section class="wrap">
       <h1>{title}</h1>
       <p class="placeholder">TODO_CLIENT: publish verified content for this section.</p>
+      {base.endsWith('/rates') && <Calculator />}
     </section>
   )}
 </BaseLayout>

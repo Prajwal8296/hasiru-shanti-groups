@@ -1,0 +1,49 @@
+---
+// Client-side estimate only; no data leaves the browser.
+---
+
+<section class="calculator" aria-labelledby="calc-heading">
+  <h2 id="calc-heading">Loan and savings estimates</h2>
+  <div class="fields">
+    <p><label for="principal">Amount (₹)</label><input id="principal" type="number" min="0" step="100" value="100000" /></p>
+    <p><label for="rate">Rate (% per year)</label><input id="rate" type="number" min="0" step="0.25" value="12" /></p>
+    <p><label for="months">Months</label><input id="months" type="number" min="1" step="1" value="12" /></p>
+  </div>
+  <output class="result" aria-live="polite"></output>
+  <p class="disclosure">Results are estimates, not an approval or an offer. Actual rates and eligibility are set by the society.</p>
+  <p><a class="button" href="/contact/">Ask the society</a></p>
+</section>
+
+<script>
+  const calculator = document.querySelector<HTMLElement>('.calculator');
+  if (calculator) {
+    const principal = calculator.querySelector<HTMLInputElement>('#principal')!;
+    const rate = calculator.querySelector<HTMLInputElement>('#rate')!;
+    const months = calculator.querySelector<HTMLInputElement>('#months')!;
+    const result = calculator.querySelector<HTMLOutputElement>('.result')!;
+
+    const update = () => {
+      const p = Number(principal.value) || 0;
+      const r = Number(rate.value) || 0;
+      const n = Number(months.value) || 0;
+      const monthly = r / 12 / 100;
+      const factor = Math.pow(1 + monthly, n);
+      const emi = monthly === 0 || n === 0 ? 0 : (p * monthly * factor) / (factor - 1);
+      result.textContent = n > 0 ? `Estimated monthly payment: ₹${emi.toFixed(2)}` : '';
+    };
+
+    [principal, rate, months].forEach((input) => input.addEventListener('input', update));
+    update();
+  }
+</script>
+
+<style>
+  .calculator { max-width: 40rem; margin-top: var(--space-2xl); border: 1px solid var(--color-border); border-radius: var(--radius-md); padding: var(--space-lg); background: var(--color-card); }
+  .fields { display: grid; gap: var(--space-md); }
+  p { display: grid; gap: var(--space-sm); }
+  label { font-weight: 600; }
+  input { font: inherit; padding: var(--space-sm); min-height: var(--touch-min); border: 1px solid var(--color-border); border-radius: var(--radius-sm); }
+  .result { display: block; margin-top: var(--space-md); font-weight: 700; color: var(--color-primary); }
+  .disclosure { font-size: 0.875rem; color: var(--color-muted-foreground); }
+  .button { display: inline-flex; align-items: center; min-height: var(--touch-min); padding: var(--space-sm) var(--space-lg); background: var(--color-accent); color: var(--color-on-accent); border-radius: var(--radius-sm); text-decoration: none; }
+</style>
