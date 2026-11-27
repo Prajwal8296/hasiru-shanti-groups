@@ -37,6 +37,8 @@ import { entities } from '../config/entities';
   const form = document.querySelector<HTMLFormElement>('.contact-form');
   if (form) {
     const status = form.querySelector<HTMLElement>('.form__status')!;
+    const button = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    const buttonLabel = button.textContent ?? 'Send enquiry';
     const fields = ['name', 'email', 'message', 'consent'] as const;
     const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -72,6 +74,8 @@ import { entities } from '../config/entities';
       }
 
       status.textContent = 'Sending…';
+      button.disabled = true;
+      button.textContent = 'Sending…';
       try {
         const response = await fetch('/api/contact', {
           method: 'POST',
@@ -83,6 +87,9 @@ import { entities } from '../config/entities';
         form.reset();
       } catch {
         status.textContent = 'We could not send your enquiry. Please try again or call us.';
+      } finally {
+        button.disabled = false;
+        button.textContent = buttonLabel;
       }
     });
   }
@@ -109,4 +116,6 @@ import { entities } from '../config/entities';
   .field__error[hidden] { display: none; }
   .btn { margin-top: var(--space-sm); }
   .form__status { min-height: var(--touch-min); margin-top: var(--space-sm); font-weight: 500; }
+  .form__status:not(:empty) { animation: hs-enter var(--duration-default) ease-out both; }
+  button:disabled { opacity: 0.7; cursor: not-allowed; }
 </style>

@@ -44,7 +44,8 @@
 </script>
 
 <style>
-  .site-search { display: flex; align-items: center; gap: var(--space-sm); min-width: 0; }
+  .site-search { display: flex; align-items: center; gap: var(--space-sm); min-width: 0; border-radius: var(--r-sm); }
+  .site-search:focus-within input { border-color: var(--color-primary); box-shadow: 0 0 0 3px var(--color-primary-soft); }
   label { font-weight: 500; font-size: var(--t-small); white-space: nowrap; }
   input { font: inherit; font-size: var(--t-small); padding: var(--space-xs) var(--space-sm); min-height: 32px; border: 1px solid var(--color-border); border-radius: var(--radius-sm); width: min(240px, 30vw); min-width: 0; }
   .search-results:empty { display: none; }

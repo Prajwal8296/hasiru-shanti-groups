@@ -82,7 +82,11 @@ const tiles = [
     text-decoration: none;
     transition: transform var(--duration-default) ease, border-color var(--duration-default) ease;
   }
-  .tile:hover { transform: translateY(-2px); border-color: var(--color-primary); color: var(--color-foreground); }
+  @media (hover: hover) {
+    .tile:hover { transform: translateY(-2px); border-color: var(--color-primary); color: var(--color-foreground); }
+    .tile:hover .tile-arrow { transform: translateX(3px); }
+  }
+  .tile-arrow { transition: transform var(--duration-fast) ease-out; }
   .tile-label { font: 500 1.0625rem/1.3 var(--font-heading); letter-spacing: var(--display-tracking); }
   .tile-detail { color: var(--color-muted-foreground); font-size: var(--text-sm); }
   .tile-arrow { position: absolute; right: var(--space-lg); bottom: var(--space-sm); color: var(--color-primary); font-size: 1.25rem; }

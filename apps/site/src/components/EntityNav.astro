@@ -39,7 +39,9 @@ const items = entity
     background-size: 0 2px;
     transition: background-size var(--duration-fast) ease;
   }
-  a:hover { color: var(--color-primary); background-size: 100% 2px; }
+  @media (hover: hover) {
+    a:hover { color: var(--color-primary); background-size: 100% 2px; }
+  }
   @media (min-width: 640px) {
     ul { flex-wrap: nowrap; gap: 16px; }
     a { font-size: 0.875rem; white-space: nowrap; }
