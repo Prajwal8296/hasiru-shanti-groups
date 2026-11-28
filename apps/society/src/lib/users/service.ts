@@ -149,12 +149,13 @@ async function resolveAuditBranch(
  * The synchronous `hasPermission` and `cachedBranches` guards are cold until
  * refreshed, and a matrix edit must be visible in the same request.
  */
-async function invalidateAndRefreshAll(actor: User): Promise<void> {
+async function invalidateAndRefreshAll(): Promise<void> {
   invalidatePermissionCache();
+  // Re-read every row after the mutation: the caller's `actor` object may
+  // carry the pre-mutation roleId (self role changes) and would re-prime the
+  // old role instead of the new one.
   const all = await db.select().from(users).where(eq(users.isActive, true));
-  const byId = new Map(all.map((user) => [user.id, user]));
-  byId.set(actor.id, actor);
-  for (const user of byId.values()) {
+  for (const user of all) {
     await refreshAccess(user);
   }
 }
@@ -303,7 +304,7 @@ export async function assignRole(userId: string, roleId: string, actorId: string
       tx,
     );
   });
-  await invalidateAndRefreshAll(actor);
+  await invalidateAndRefreshAll();
 }
 
 export async function setUserBranches(
@@ -340,7 +341,7 @@ export async function setUserBranches(
       tx,
     );
   });
-  await invalidateAndRefreshAll(actor);
+  await invalidateAndRefreshAll();
 }
 
 /** Authoritative role/permission matrix write; an empty list clears all grants. */
@@ -401,7 +402,7 @@ export async function setRolePermissions(
       tx,
     );
   });
-  await invalidateAndRefreshAll(actor);
+  await invalidateAndRefreshAll();
 }
 
 /** Roles available for assignment, with their current grants for the matrix. */

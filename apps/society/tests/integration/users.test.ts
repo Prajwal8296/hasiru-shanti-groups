@@ -20,6 +20,7 @@ import {
   ForbiddenError,
   hasPermission,
   invalidatePermissionCache,
+  refreshAccess,
 } from '../../src/lib/rbac/guards';
 import { PERMISSIONS } from '../../src/lib/rbac/permissions';
 import {
@@ -256,6 +257,31 @@ describe('assignRole', () => {
     });
     expect(logs[0]!.before).toMatchObject({ roleId: viewerRole });
     expect(logs[0]!.after).toMatchObject({ roleId: managerRole });
+  });
+
+  it('primes the new role after a self role change and drops the old role grants', async () => {
+    const adminRole = await createRole('admin', [
+      PERMISSIONS.USER_MANAGE,
+      PERMISSIONS.MEMBER_CREATE,
+    ]);
+    const viewerRole = await createRole('viewer', [PERMISSIONS.MEMBER_VIEW]);
+    const actorId = await createActor(adminRole, [karnataka]);
+    const retained = await loadUser(actorId);
+    await refreshAccess(retained);
+    expect(hasPermission(retained, PERMISSIONS.MEMBER_CREATE)).toBe(true);
+    expect(hasPermission(retained, PERMISSIONS.MEMBER_VIEW)).toBe(false);
+
+    await assignRole(actorId, viewerRole, actorId);
+
+    // The retained object still carries the old roleId, which is no longer
+    // held by any active user and therefore must no longer be warm.
+    expect(hasPermission(retained, PERMISSIONS.MEMBER_CREATE)).toBe(false);
+    expect(hasPermission(retained, PERMISSIONS.USER_MANAGE)).toBe(false);
+    // The new role must be primed for a freshly loaded row in the same request.
+    const updated = await loadUser(actorId);
+    expect(updated.roleId).toBe(viewerRole);
+    expect(hasPermission(updated, PERMISSIONS.MEMBER_VIEW)).toBe(true);
+    expect(hasPermission(updated, PERMISSIONS.MEMBER_CREATE)).toBe(false);
   });
 
   it('rejects a target outside the actor branches and an unknown role', async () => {
