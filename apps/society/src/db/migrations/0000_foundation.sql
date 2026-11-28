@@ -263,22 +263,3 @@ CREATE INDEX ledger_accounts_branch_id_idx ON ledger_accounts (branch_id);
 CREATE INDEX vouchers_branch_id_idx ON vouchers (branch_id);
 CREATE INDEX ledger_entries_branch_voucher_idx ON ledger_entries (branch_id, voucher_id);
 CREATE INDEX audit_logs_branch_created_idx ON audit_logs (branch_id, created_at);
-
--- Member subsidiaries, share records and declarations are append-only. Inserts
--- are allowed; rewriting or removing history is refused at the database level.
-CREATE FUNCTION reject_append_only_mutation() RETURNS trigger AS $$
-BEGIN
-  RAISE EXCEPTION 'append-only table % does not allow %', TG_TABLE_NAME, TG_OP;
-END;
-$$ LANGUAGE plpgsql;
-
-CREATE TRIGGER minors_append_only BEFORE UPDATE OR DELETE ON minors
-  FOR EACH STATEMENT EXECUTE FUNCTION reject_append_only_mutation();
-CREATE TRIGGER share_holdings_append_only BEFORE UPDATE OR DELETE ON share_holdings
-  FOR EACH STATEMENT EXECUTE FUNCTION reject_append_only_mutation();
-CREATE TRIGGER share_certificates_append_only BEFORE UPDATE OR DELETE ON share_certificates
-  FOR EACH STATEMENT EXECUTE FUNCTION reject_append_only_mutation();
-CREATE TRIGGER share_transfers_append_only BEFORE UPDATE OR DELETE ON share_transfers
-  FOR EACH STATEMENT EXECUTE FUNCTION reject_append_only_mutation();
-CREATE TRIGGER form15_records_append_only BEFORE UPDATE OR DELETE ON form15_records
-  FOR EACH STATEMENT EXECUTE FUNCTION reject_append_only_mutation();

@@ -111,19 +111,24 @@ export const shareHoldings = pgTable('share_holdings', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
-export const shareCertificates = pgTable('share_certificates', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  branchId: uuid('branch_id')
-    .notNull()
-    .references(() => branches.id, { onDelete: 'restrict' }),
-  memberId: uuid('member_id')
-    .notNull()
-    .references(() => members.id, { onDelete: 'restrict' }),
-  certificateNo: text('certificate_no').notNull(),
-  shares: integer('shares').notNull(),
-  issuedAt: timestamp('issued_at', { withTimezone: true }).notNull().defaultNow(),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-});
+export const shareCertificates = pgTable(
+  'share_certificates',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    branchId: uuid('branch_id')
+      .notNull()
+      .references(() => branches.id, { onDelete: 'restrict' }),
+    memberId: uuid('member_id')
+      .notNull()
+      .references(() => members.id, { onDelete: 'restrict' }),
+    certificateNo: text('certificate_no').notNull(),
+    shares: integer('shares').notNull(),
+    issuedAt: timestamp('issued_at', { withTimezone: true }).notNull().defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  // The service checks first for a friendly error; the index closes the race.
+  (table) => [uniqueIndex('share_certificates_certificate_no_unique').on(table.certificateNo)],
+);
 
 export const shareTransfers = pgTable('share_transfers', {
   id: uuid('id').primaryKey().defaultRandom(),

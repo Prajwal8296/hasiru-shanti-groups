@@ -95,6 +95,16 @@ export class DuplicateCertificateNoError extends Error {
   }
 }
 
+/** A lost check-then-insert race still deserves the same friendly error. */
+function isUniqueViolation(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) {
+    return false;
+  }
+  const code = (error as { code?: unknown }).code;
+  const cause = (error as { cause?: unknown }).cause;
+  return code === '23505' || (cause !== undefined && isUniqueViolation(cause));
+}
+
 /**
  * Never trust a caller-supplied identity: reload the actor, its permission
  * matrix and its branch assignments from the database on every call.
@@ -300,15 +310,23 @@ export async function issueShareCertificate(
     if (duplicate) {
       throw new DuplicateCertificateNoError(data.certificateNo);
     }
-    const [created] = await tx
-      .insert(shareCertificates)
-      .values({
-        branchId: member.branchId,
-        memberId: member.id,
-        certificateNo: data.certificateNo,
-        shares: data.shares,
-      })
-      .returning();
+    let created: ShareCertificate | undefined;
+    try {
+      [created] = await tx
+        .insert(shareCertificates)
+        .values({
+          branchId: member.branchId,
+          memberId: member.id,
+          certificateNo: data.certificateNo,
+          shares: data.shares,
+        })
+        .returning();
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        throw new DuplicateCertificateNoError(data.certificateNo);
+      }
+      throw error;
+    }
     if (!created) {
       throw new Error('Share certificate insert did not return a row');
     }

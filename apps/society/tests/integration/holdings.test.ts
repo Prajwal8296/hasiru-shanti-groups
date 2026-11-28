@@ -331,6 +331,32 @@ describe('share certificates', () => {
     ).rejects.toThrow(/certificate number/i);
     expect(await db.select().from(shareCertificates)).toHaveLength(1);
   });
+
+  it('rejects a duplicate certificate number at the database level', async () => {
+    const actorId = await createWriter();
+    const member = await insertMember(karnataka, 'KA-000001', 'Anita Rao');
+    await issueShareCertificate(
+      { memberId: member.id, certificateNo: 'CERT-0001', shares: 5 },
+      actorId,
+    );
+
+    const indexes = await db.execute(sql`
+      SELECT indexname FROM pg_indexes
+      WHERE schemaname = 'public'
+        AND tablename = 'share_certificates'
+        AND indexname = 'share_certificates_certificate_no_unique'
+    `);
+    expect(indexes.rows).toHaveLength(1);
+    await expect(
+      db.insert(shareCertificates).values({
+        branchId: karnataka,
+        memberId: member.id,
+        certificateNo: 'CERT-0001',
+        shares: 2,
+      }),
+    ).rejects.toThrow();
+    expect(await db.select().from(shareCertificates)).toHaveLength(1);
+  });
 });
 
 describe('share transfers', () => {
