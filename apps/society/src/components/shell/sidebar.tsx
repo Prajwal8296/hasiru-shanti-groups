@@ -1,0 +1,130 @@
+'use client';
+
+import Link from 'next/link';
+import { usePathname } from 'next/navigation';
+import type { ReactNode } from 'react';
+
+type NavItem = { name: string; href: string; icon: ReactNode };
+
+const iconProps = {
+  'aria-hidden': true,
+  focusable: false,
+  width: 20,
+  height: 20,
+  viewBox: '0 0 24 24',
+  fill: 'none',
+  stroke: 'currentColor',
+  strokeWidth: 1.8,
+  strokeLinecap: 'round' as const,
+  strokeLinejoin: 'round' as const,
+};
+
+const navigation: NavItem[] = [
+  {
+    name: 'Dashboard',
+    href: '/',
+    icon: (
+      <svg {...iconProps}>
+        <rect x="3" y="3" width="7" height="7" rx="1" />
+        <rect x="14" y="3" width="7" height="7" rx="1" />
+        <rect x="3" y="14" width="7" height="7" rx="1" />
+        <rect x="14" y="14" width="7" height="7" rx="1" />
+      </svg>
+    ),
+  },
+  {
+    name: 'Members',
+    href: '/members',
+    icon: (
+      <svg {...iconProps}>
+        <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+        <circle cx="9" cy="7" r="4" />
+        <path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" />
+      </svg>
+    ),
+  },
+  {
+    name: 'Branches',
+    href: '/branches',
+    icon: (
+      <svg {...iconProps}>
+        <path d="M3 21h18M5 21V5l7-3 7 3v16M9 21v-4h6v4M9 9h.01M15 9h.01M9 13h.01M15 13h.01" />
+      </svg>
+    ),
+  },
+  {
+    name: 'Users',
+    href: '/users',
+    icon: (
+      <svg {...iconProps}>
+        <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+        <circle cx="9" cy="7" r="4" />
+        <path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" />
+      </svg>
+    ),
+  },
+  {
+    name: 'Settings',
+    href: '/settings/roles',
+    icon: (
+      <svg {...iconProps}>
+        <circle cx="12" cy="12" r="3" />
+        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
+      </svg>
+    ),
+  },
+];
+
+/** Phase 0 navigation only. Later tasks add pages behind these routes. */
+export function Sidebar() {
+  const pathname = usePathname() ?? '/';
+
+  return (
+    <aside
+      data-shell-sidebar
+      className="border-b border-brand-900 bg-brand-950 text-white md:w-64 md:shrink-0 md:border-b-0 md:border-r"
+    >
+      <div className="px-4 py-4 md:px-6 md:py-6">
+        <Link href="/" className="inline-flex items-center gap-3 rounded-lg">
+          <span
+            aria-hidden="true"
+            className="grid size-9 place-items-center rounded-lg bg-brand-700 text-sm font-bold text-white"
+          >
+            HS
+          </span>
+          <span className="leading-tight">
+            <span className="block text-sm font-semibold text-white">Hasiru Shanti</span>
+            <span className="block text-xs text-brand-200">Cooperative Society</span>
+          </span>
+        </Link>
+      </div>
+
+      <nav aria-label="Main navigation" className="px-2 pb-3 md:px-3 md:pb-6">
+        <ul className="flex flex-wrap gap-1 md:flex-col md:space-y-1 md:gap-0">
+          {navigation.map((item) => {
+            const active =
+              item.href === '/' ? pathname === '/' : pathname.startsWith(item.href);
+            return (
+              <li key={item.href}>
+                <Link
+                  href={item.href}
+                  aria-current={active ? 'page' : undefined}
+                  className={`flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+                    active
+                      ? 'bg-brand-800 text-white'
+                      : 'text-brand-100 hover:bg-brand-900 hover:text-white'
+                  }`}
+                >
+                  {item.icon}
+                  <span>{item.name}</span>
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      </nav>
+
+      <p className="hidden px-6 text-xs text-brand-200 md:block">Staff console · Phase 0</p>
+    </aside>
+  );
+}
