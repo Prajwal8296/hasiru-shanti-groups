@@ -38,10 +38,10 @@ export class ForbiddenError extends Error {
 
 /**
  * Bootstrap matrix for a database whose permission matrix has not been
- * configured yet. It is used while the `permissions` table is empty, plus for
- * an admin role that has no explicit grants at all. Once a role has explicit
- * rows, `role_permissions` is the sole source of truth (so removing every
- * grant from that role really revokes it).
+ * configured yet. It applies only while the `permissions` table is empty; once
+ * any permission row exists, `role_permissions` is the sole source of truth
+ * for every role, including admin. Seed writes the explicit grants so a fresh
+ * database never depends on this fallback.
  */
 export const DEFAULT_ROLE_PERMISSIONS: Readonly<Record<string, readonly Permission[]>> = {
   admin: ALL_PERMISSIONS,
@@ -127,9 +127,9 @@ export async function refreshAccess(user: User): Promise<void> {
   const knownGrants = grants
     .map((grant) => grant.key)
     .filter((key): key is Permission => (ALL_PERMISSIONS as readonly string[]).includes(key));
-  const useBootstrapMatrix =
-    !configuredPermission || (roleName === 'admin' && grants.length === 0);
-  const effective = useBootstrapMatrix
+  // Name never grants privileges: a configured matrix is authoritative for
+  // admin too, so deleting its last grant really revokes everything.
+  const effective = !configuredPermission
     ? new Set(DEFAULT_ROLE_PERMISSIONS[roleName ?? ''] ?? [])
     : new Set(knownGrants);
   permissionCache.set(user.roleId, effective);

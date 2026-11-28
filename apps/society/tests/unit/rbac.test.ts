@@ -162,14 +162,23 @@ describe('hasPermission', () => {
     expect(hasPermission(viewer.user, PERMISSIONS.MEMBER_CREATE)).toBe(false);
   });
 
-  it('keeps an unconfigured admin permitted once other roles have matrix rows', async () => {
+  it('does not default-allow a role named admin once the matrix is configured', async () => {
+    // Any permission row makes role_permissions authoritative for every role.
     const other = await createUserWithRole('viewer');
     await grantPermissions(other.roleId, [PERMISSIONS.MEMBER_VIEW]);
     const admin = await createUserWithRole('admin');
+    await grantPermissions(admin.roleId, [PERMISSIONS.MEMBER_VIEW]);
+    await refreshAccess(admin.user);
+    expect(hasPermission(admin.user, PERMISSIONS.MEMBER_VIEW)).toBe(true);
+
+    // Removing all grants must revoke everything, despite the role name.
+    await db.delete(rolePermissions).where(eq(rolePermissions.roleId, admin.roleId));
+    invalidatePermissionCache();
     await refreshAccess(admin.user);
 
-    expect(hasPermission(admin.user, PERMISSIONS.BRANCH_MANAGE)).toBe(true);
-    expect(hasPermission(admin.user, PERMISSIONS.IMPORT_RUN)).toBe(true);
+    expect(hasPermission(admin.user, PERMISSIONS.MEMBER_VIEW)).toBe(false);
+    expect(hasPermission(admin.user, PERMISSIONS.BRANCH_MANAGE)).toBe(false);
+    expect(hasPermission(admin.user, PERMISSIONS.IMPORT_RUN)).toBe(false);
   });
 });
 

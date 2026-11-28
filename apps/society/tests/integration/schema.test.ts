@@ -1,7 +1,8 @@
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { verify } from '@node-rs/argon2';
 import { describe, expect, it } from 'vitest';
 import { formatMemberNo } from '../../src/lib/ids';
+import { ALL_PERMISSIONS } from '../../src/lib/rbac/permissions';
 import {
   appendAudit,
   decryptPiiWithAudit,
@@ -10,6 +11,8 @@ import {
   auditLogs,
   branches,
   members,
+  permissions,
+  rolePermissions,
   ruleConfigs,
   roles,
   society,
@@ -353,6 +356,15 @@ describe('foundation schema migration', () => {
         'collector',
         'viewer',
       ]);
+      const catalog = (await db.select().from(permissions)).map((row) => row.key);
+      expect([...catalog].sort()).toEqual([...ALL_PERMISSIONS].sort());
+      const [adminRole] = await db.select().from(roles).where(eq(roles.name, 'admin'));
+      const adminGrants = await db
+        .select()
+        .from(rolePermissions)
+        .where(eq(rolePermissions.roleId, adminRole!.id));
+      expect(adminGrants).toHaveLength(ALL_PERMISSIONS.length);
+
       const seededUsers = await db.select().from(users);
       expect(seededUsers).toHaveLength(1);
       expect(seededUsers[0].email).toBe('demo@hasirushanti.in');

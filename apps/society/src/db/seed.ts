@@ -1,10 +1,13 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { hash } from '@node-rs/argon2';
 import { formatMemberNo } from '../lib/ids';
+import { DEFAULT_ROLE_PERMISSIONS } from '../lib/rbac/permissions';
 import { getDb, type Db } from './client';
 import {
   branches,
   members,
+  permissions,
+  rolePermissions,
   roles,
   society,
   userBranches,
@@ -13,7 +16,39 @@ import {
 
 const ROLE_NAMES = ['admin', 'manager', 'accountant', 'collector', 'viewer'] as const;
 
-/** Idempotent demo seed: society, KA branch, role set and the admin user. */
+/** Idempotently write the permission catalog and every seeded role's grants. */
+async function seedPermissionMatrix(db: Db): Promise<void> {
+  const keys = [
+    ...new Set(ROLE_NAMES.flatMap((name) => [...(DEFAULT_ROLE_PERMISSIONS[name] ?? [])])),
+  ];
+  for (const key of keys) {
+    await db.insert(permissions).values({ key }).onConflictDoNothing();
+  }
+  const catalog = await db
+    .select({ id: permissions.id, key: permissions.key })
+    .from(permissions)
+    .where(inArray(permissions.key, keys));
+  const permissionIds = new Map(catalog.map((row) => [row.key, row.id]));
+
+  for (const name of ROLE_NAMES) {
+    const [role] = await db.select().from(roles).where(eq(roles.name, name)).limit(1);
+    if (!role) {
+      throw new Error(`Seed could not create the ${name} role`);
+    }
+    for (const key of DEFAULT_ROLE_PERMISSIONS[name] ?? []) {
+      const permissionId = permissionIds.get(key);
+      if (!permissionId) {
+        throw new Error(`Seed could not create the ${key} permission`);
+      }
+      await db
+        .insert(rolePermissions)
+        .values({ roleId: role.id, permissionId })
+        .onConflictDoNothing();
+    }
+  }
+}
+
+/** Idempotent demo seed: society, KA branch, roles, permission matrix and admin user. */
 export async function seed(db: Db = getDb()): Promise<void> {
   let [tenant] = await db.select().from(society).limit(1);
   if (!tenant) {
@@ -43,6 +78,8 @@ export async function seed(db: Db = getDb()): Promise<void> {
       await db.insert(roles).values({ name }).onConflictDoNothing();
     }
   }
+  await seedPermissionMatrix(db);
+
   const [adminRole] = await db.select().from(roles).where(eq(roles.name, 'admin')).limit(1);
   if (!adminRole) {
     throw new Error('Seed could not create the admin role');
