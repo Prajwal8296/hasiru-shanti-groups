@@ -104,6 +104,16 @@ const navigation: NavItem[] = [
     ),
   },
   {
+    name: 'Chart of accounts',
+    href: '/settings/accounts',
+    icon: (
+      <svg {...iconProps}>
+        <path d="M4 5h16v4H4zM4 11h16v4H4zM4 17h16v3H4z" />
+        <path d="M8 5v4M8 11v4M8 17v3" />
+      </svg>
+    ),
+  },
+  {
     name: 'Audit log',
     href: '/settings/audit',
     icon: (

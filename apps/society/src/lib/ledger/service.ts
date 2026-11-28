@@ -1,0 +1,413 @@
+import { randomUUID } from 'node:crypto';
+import { and, asc, eq, inArray } from 'drizzle-orm';
+import {
+  db,
+  ledgerAccounts,
+  ledgerEntries,
+  users,
+  vouchers,
+  type User,
+} from '../../db';
+import { appendAudit } from '../audit';
+import { addPaise } from '../money';
+import {
+  assertBranchAccess,
+  ForbiddenError,
+  hasPermission,
+  refreshAccess,
+  scopedBranches,
+} from '../rbac/guards';
+import { PERMISSIONS, type Permission } from '../rbac/permissions';
+import {
+  ledgerAccountSchema,
+  postEntriesSchema,
+  reverseVoucherSchema,
+  type CreateLedgerAccountInput,
+  type LedgerAccount,
+  type PostEntriesInput,
+} from './schema';
+
+export {
+  entrySchema,
+  ledgerAccountSchema,
+  postEntriesSchema,
+  reverseVoucherSchema,
+  LEDGER_ACCOUNT_TYPES,
+  type LedgerAccount,
+  type LedgerEntry,
+  type Voucher,
+} from './schema';
+
+/**
+ * Posting is the only way to change ledger balances. A voucher is written once
+ * with balanced debit/credit entries; corrections are new reversing vouchers,
+ * never edits or deletes. Audit rows share the posting transaction.
+ */
+
+export class UnbalancedVoucherError extends Error {
+  readonly debits: bigint;
+  readonly credits: bigint;
+
+  constructor(debits: bigint, credits: bigint) {
+    super(
+      `Unbalanced voucher: debits ${debits.toString()} paise, credits ${credits.toString()} paise`,
+    );
+    this.name = 'UnbalancedVoucherError';
+    this.debits = debits;
+    this.credits = credits;
+  }
+}
+
+export class DuplicateVoucherNoError extends Error {
+  constructor(voucherNo: string) {
+    super(`Voucher number already exists: ${voucherNo}`);
+    this.name = 'DuplicateVoucherNoError';
+  }
+}
+
+export class DuplicateAccountCodeError extends Error {
+  constructor(code: string) {
+    super(`Ledger account code already exists in this branch: ${code}`);
+    this.name = 'DuplicateAccountCodeError';
+  }
+}
+
+export class UnknownAccountError extends Error {
+  constructor(accountId: string) {
+    super(`Unknown, inactive or out-of-branch ledger account: ${accountId}`);
+    this.name = 'UnknownAccountError';
+  }
+}
+
+export class VoucherNotFoundError extends Error {
+  constructor(voucherId: string) {
+    super(`Voucher not found: ${voucherId}`);
+    this.name = 'VoucherNotFoundError';
+  }
+}
+
+export class VoucherAlreadyReversedError extends Error {
+  constructor(voucherId: string) {
+    super(`Voucher has already been reversed: ${voucherId}`);
+    this.name = 'VoucherAlreadyReversedError';
+  }
+}
+
+/** Drizzle wraps driver errors; a unique violation lives on `code` or a cause. */
+function isUniqueViolation(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) {
+    return false;
+  }
+  const code = (error as { code?: unknown }).code;
+  const cause = (error as { cause?: unknown }).cause;
+  return code === '23505' || (cause !== undefined && isUniqueViolation(cause));
+}
+
+/** Identify which unique index a driver error violated, if it reports one. */
+function uniqueViolationConstraint(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null) {
+    return undefined;
+  }
+  const violation = error as { constraint?: unknown; cause?: unknown };
+  if (typeof violation.constraint === 'string') {
+    return violation.constraint;
+  }
+  return uniqueViolationConstraint(violation.cause);
+}
+
+/** Reload the actor and its grants on every call; never trust browser identity. */
+async function authorizeActor(actorId: string, permission: Permission): Promise<User> {
+  const [actor] = await db
+    .select()
+    .from(users)
+    .where(and(eq(users.id, actorId), eq(users.isActive, true)))
+    .limit(1);
+  if (!actor) {
+    throw new ForbiddenError('Unknown or inactive actor');
+  }
+  await refreshAccess(actor);
+  if (!hasPermission(actor, permission)) {
+    throw new ForbiddenError(`Missing permission: ${permission}`);
+  }
+  return actor;
+}
+
+/** `undefined` means unrestricted (admin); an empty array sees nothing. */
+function scopedBranchIds(actor: User): string[] | undefined {
+  const scope = scopedBranches(actor);
+  return scope.includes('*') ? undefined : scope;
+}
+
+function generateVoucherNo(): string {
+  const day = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  return `V-${day}-${randomUUID().replace(/-/g, '').slice(0, 10).toUpperCase()}`;
+}
+
+function paiseString(value: bigint): string {
+  return value.toString();
+}
+
+/** Create a coded account in one branch. Codes are unique within that branch. */
+export async function createLedgerAccount(
+  input: CreateLedgerAccountInput,
+  actorId: string,
+): Promise<LedgerAccount> {
+  const data = ledgerAccountSchema.parse(input);
+  const actor = await authorizeActor(actorId, PERMISSIONS.LEDGER_POST);
+  assertBranchAccess(actor, data.branchId);
+
+  return db.transaction(async (tx) => {
+    let created: LedgerAccount | undefined;
+    try {
+      [created] = await tx
+        .insert(ledgerAccounts)
+        .values({
+          branchId: data.branchId,
+          code: data.code,
+          name: data.name,
+          type: data.type,
+        })
+        .returning();
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        throw new DuplicateAccountCodeError(data.code);
+      }
+      throw error;
+    }
+    if (!created) {
+      throw new Error('Ledger account insert did not return a row');
+    }
+    await appendAudit(
+      {
+        actorId: actor.id,
+        branchId: created.branchId,
+        action: 'ledger_account.create',
+        entityType: 'ledger_account',
+        entityId: created.id,
+        before: null,
+        after: {
+          code: created.code,
+          name: created.name,
+          type: created.type,
+          branchId: created.branchId,
+        },
+      },
+      tx,
+    );
+    return created;
+  });
+}
+
+/** Read-only, branch-scoped chart of accounts. */
+export async function listLedgerAccounts(actorId: string): Promise<LedgerAccount[]> {
+  const actor = await authorizeActor(actorId, PERMISSIONS.LEDGER_VIEW);
+  const scope = scopedBranchIds(actor);
+  if (scope && scope.length === 0) {
+    return [];
+  }
+  return db
+    .select()
+    .from(ledgerAccounts)
+    .where(scope ? inArray(ledgerAccounts.branchId, scope) : undefined)
+    .orderBy(asc(ledgerAccounts.code), asc(ledgerAccounts.createdAt));
+}
+
+/**
+ * Post a balanced voucher atomically. The balance check, all inserts and the
+ * audit append happen in ONE transaction: any failure leaves zero rows behind.
+ * Amounts are integer paise summed with `addPaise`, so no rounding occurs.
+ */
+export async function postEntries(
+  input: PostEntriesInput,
+  actorId: string,
+): Promise<{ voucherId: string }> {
+  const data = postEntriesSchema.parse(input);
+  const actor = await authorizeActor(actorId, PERMISSIONS.LEDGER_POST);
+  assertBranchAccess(actor, data.branchId);
+
+  return db.transaction(async (tx) => {
+    let debits = 0n;
+    let credits = 0n;
+    for (const entry of data.entries) {
+      if (entry.direction === 'debit') {
+        debits = addPaise(debits, entry.paise);
+      } else {
+        credits = addPaise(credits, entry.paise);
+      }
+    }
+    if (debits !== credits) {
+      throw new UnbalancedVoucherError(debits, credits);
+    }
+
+    const ids = [...new Set(data.entries.map((entry) => entry.accountId))];
+    const accounts = await tx
+      .select({ id: ledgerAccounts.id, branchId: ledgerAccounts.branchId, isActive: ledgerAccounts.isActive })
+      .from(ledgerAccounts)
+      .where(inArray(ledgerAccounts.id, ids));
+    const byId = new Map(accounts.map((account) => [account.id, account]));
+    for (const entry of data.entries) {
+      const account = byId.get(entry.accountId);
+      if (!account || !account.isActive || account.branchId !== data.branchId) {
+        throw new UnknownAccountError(entry.accountId);
+      }
+    }
+
+    const voucherNo = data.voucherNo ?? generateVoucherNo();
+    let voucher: { id: string } | undefined;
+    try {
+      [voucher] = await tx
+        .insert(vouchers)
+        .values({
+          branchId: data.branchId,
+          voucherNo,
+          memo: data.memo,
+          actorId: actor.id,
+        })
+        .returning({ id: vouchers.id });
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        throw new DuplicateVoucherNoError(voucherNo);
+      }
+      throw error;
+    }
+    if (!voucher) {
+      throw new Error('Voucher insert did not return a row');
+    }
+
+    await tx.insert(ledgerEntries).values(
+      data.entries.map((entry) => ({
+        branchId: data.branchId,
+        voucherId: voucher.id,
+        accountId: entry.accountId,
+        direction: entry.direction,
+        paise: entry.paise,
+        memo: data.memo,
+      })),
+    );
+    await appendAudit(
+      {
+        actorId: actor.id,
+        branchId: data.branchId,
+        action: 'voucher.post',
+        entityType: 'voucher',
+        entityId: voucher.id,
+        before: null,
+        after: {
+          voucherNo,
+          memo: data.memo,
+          debits: paiseString(debits),
+          credits: paiseString(credits),
+          entryCount: data.entries.length,
+        },
+      },
+      tx,
+    );
+    return { voucherId: voucher.id };
+  });
+}
+
+/**
+ * Reverse a posted voucher by appending a new voucher with flipped entries.
+ * The original voucher and entries are only read, never updated or deleted.
+ */
+export async function reverseVoucher(
+  voucherId: string,
+  reason: string,
+  actorId: string,
+): Promise<{ voucherId: string }> {
+  const data = reverseVoucherSchema.parse({ voucherId, reason });
+  const actor = await authorizeActor(actorId, PERMISSIONS.LEDGER_REVERSE);
+  const [original] = await db
+    .select()
+    .from(vouchers)
+    .where(eq(vouchers.id, data.voucherId))
+    .limit(1);
+  if (!original) {
+    throw new VoucherNotFoundError(data.voucherId);
+  }
+  assertBranchAccess(actor, original.branchId);
+  const [existing] = await db
+    .select({ id: vouchers.id })
+    .from(vouchers)
+    .where(eq(vouchers.reversalOf, original.id))
+    .limit(1);
+  if (existing) {
+    throw new VoucherAlreadyReversedError(original.id);
+  }
+  const originalEntries = await db
+    .select()
+    .from(ledgerEntries)
+    .where(eq(ledgerEntries.voucherId, original.id))
+    .orderBy(asc(ledgerEntries.createdAt), asc(ledgerEntries.id));
+  if (originalEntries.length === 0) {
+    throw new Error('Voucher has no entries to reverse');
+  }
+
+  return db.transaction(async (tx) => {
+    // Re-check inside the transaction so two concurrent reversals cannot both
+    // append entries for the same original voucher.
+    const [raced] = await tx
+      .select({ id: vouchers.id })
+      .from(vouchers)
+      .where(eq(vouchers.reversalOf, original.id))
+      .limit(1);
+    if (raced) {
+      throw new VoucherAlreadyReversedError(original.id);
+    }
+
+    const voucherNo = generateVoucherNo();
+    let reversal: { id: string } | undefined;
+    try {
+      [reversal] = await tx
+        .insert(vouchers)
+        .values({
+          branchId: original.branchId,
+          voucherNo,
+          memo: `Reversal of ${original.voucherNo ?? original.id}: ${data.reason}`.slice(0, 500),
+          actorId: actor.id,
+          reversalOf: original.id,
+        })
+        .returning({ id: vouchers.id });
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        if (uniqueViolationConstraint(error) === 'vouchers_reversal_of_unique') {
+          throw new VoucherAlreadyReversedError(original.id);
+        }
+        throw new DuplicateVoucherNoError(voucherNo);
+      }
+      throw error;
+    }
+    if (!reversal) {
+      throw new Error('Reversal voucher insert did not return a row');
+    }
+
+    await tx.insert(ledgerEntries).values(
+      originalEntries.map((entry) => ({
+        branchId: original.branchId,
+        voucherId: reversal.id,
+        accountId: entry.accountId,
+        direction: entry.direction === 'debit' ? 'credit' : 'debit',
+        paise: entry.paise,
+        memo: `Reversal: ${data.reason}`.slice(0, 500),
+      })),
+    );
+    await appendAudit(
+      {
+        actorId: actor.id,
+        branchId: original.branchId,
+        action: 'voucher.reverse',
+        entityType: 'voucher',
+        entityId: reversal.id,
+        before: { originalVoucherId: original.id, reason: data.reason },
+        after: {
+          voucherNo,
+          reversalOf: original.id,
+          entryCount: originalEntries.length,
+          paise: originalEntries.map((entry) => paiseString(entry.paise)),
+        },
+      },
+      tx,
+    );
+    return { voucherId: reversal.id };
+  });
+}

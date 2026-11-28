@@ -37,11 +37,15 @@ async function migrationState(client: PGlite) {
   const ledger = await client.query<{ name: string }>('SELECT name FROM _migrations ORDER BY name');
   const index = await client.query<{ indexname: string }>(`
     SELECT indexname FROM pg_indexes
-    WHERE schemaname = 'public' AND tablename = 'share_certificates'
+    WHERE schemaname = 'public'
+      AND tablename IN ('share_certificates', 'vouchers', 'ledger_accounts')
   `);
   const trigger = await client.query<{ tgname: string }>(`
     SELECT tgname FROM pg_trigger
-    WHERE tgname IN ('share_transfers_append_only', 'audit_logs_append_only')
+    WHERE tgname IN (
+      'share_transfers_append_only', 'audit_logs_append_only',
+      'vouchers_append_only', 'ledger_entries_append_only'
+    )
     ORDER BY tgname
   `);
   return {
@@ -74,6 +78,7 @@ describe('foundation migration runner', () => {
       '0000_foundation.sql',
       '0001_append_only.sql',
       '0002_audit_immutable.sql',
+      '0003_ledger_constraints.sql',
     ]);
     expect(foundationMigrationSql()).not.toContain('reject_append_only_mutation');
     const next = migrationSql('0001_append_only.sql');
@@ -83,6 +88,11 @@ describe('foundation migration runner', () => {
     expect(audit).toContain('audit_logs_append_only BEFORE UPDATE OR DELETE');
     expect(audit).toContain('REVOKE UPDATE, DELETE');
     expect(audit).toContain('GRANT SELECT, INSERT');
+    const ledger = migrationSql('0003_ledger_constraints.sql');
+    expect(ledger).toContain('vouchers_voucher_no_unique');
+    expect(ledger).toContain('ledger_accounts_branch_code_unique');
+    expect(ledger).toContain('vouchers_reversal_of_unique');
+    expect(ledger).toContain('vouchers_append_only BEFORE UPDATE OR DELETE');
   });
 
   it('applies every pending file in order on a fresh database and records the ledger', async () => {
@@ -92,17 +102,24 @@ describe('foundation migration runner', () => {
         '0000_foundation.sql',
         '0001_append_only.sql',
         '0002_audit_immutable.sql',
+        '0003_ledger_constraints.sql',
       ]);
       const state = await migrationState(client);
       expect(state.names).toEqual([
         '0000_foundation.sql',
         '0001_append_only.sql',
         '0002_audit_immutable.sql',
+        '0003_ledger_constraints.sql',
       ]);
       expect(state.indexNames).toContain('share_certificates_certificate_no_unique');
+      expect(state.indexNames).toContain('vouchers_voucher_no_unique');
+      expect(state.indexNames).toContain('vouchers_reversal_of_unique');
+      expect(state.indexNames).toContain('ledger_accounts_branch_code_unique');
       expect(state.triggers).toEqual([
         'audit_logs_append_only',
+        'ledger_entries_append_only',
         'share_transfers_append_only',
+        'vouchers_append_only',
       ]);
       const table = await client.query(`
         SELECT table_name FROM information_schema.tables
@@ -124,6 +141,7 @@ describe('foundation migration runner', () => {
         '0000_foundation.sql',
         '0001_append_only.sql',
         '0002_audit_immutable.sql',
+        '0003_ledger_constraints.sql',
       ]);
     } finally {
       await client.close();
@@ -137,16 +155,20 @@ describe('foundation migration runner', () => {
       expect(await applyMigrations(pgliteDriver(client))).toEqual([
         '0001_append_only.sql',
         '0002_audit_immutable.sql',
+        '0003_ledger_constraints.sql',
       ]);
       const state = await migrationState(client);
       expect(state.names).toEqual([
         '0000_foundation.sql',
         '0001_append_only.sql',
         '0002_audit_immutable.sql',
+        '0003_ledger_constraints.sql',
       ]);
       expect(state.triggers).toEqual([
         'audit_logs_append_only',
+        'ledger_entries_append_only',
         'share_transfers_append_only',
+        'vouchers_append_only',
       ]);
       expect(state.indexNames).toContain('share_certificates_certificate_no_unique');
     } finally {
@@ -173,16 +195,20 @@ describe('foundation migration runner', () => {
       expect(await applyMigrations(pgliteDriver(client))).toEqual([
         '0001_append_only.sql',
         '0002_audit_immutable.sql',
+        '0003_ledger_constraints.sql',
       ]);
       const state = await migrationState(client);
       expect(state.names).toEqual([
         '0000_foundation.sql',
         '0001_append_only.sql',
         '0002_audit_immutable.sql',
+        '0003_ledger_constraints.sql',
       ]);
       expect(state.triggers).toEqual([
         'audit_logs_append_only',
+        'ledger_entries_append_only',
         'share_transfers_append_only',
+        'vouchers_append_only',
       ]);
       expect(state.indexNames).toContain('share_certificates_certificate_no_unique');
     } finally {
@@ -202,13 +228,15 @@ describe('foundation migration runner', () => {
       const foundationIndex = statements.indexOf(foundationMigrationSql());
       const nextIndex = statements.indexOf(migrationSql('0001_append_only.sql'));
       const auditIndex = statements.indexOf(migrationSql('0002_audit_immutable.sql'));
+      const ledgerIndex = statements.indexOf(migrationSql('0003_ledger_constraints.sql'));
       expect(foundationIndex).toBeGreaterThanOrEqual(0);
       expect(nextIndex).toBeGreaterThan(foundationIndex);
       expect(auditIndex).toBeGreaterThan(nextIndex);
+      expect(ledgerIndex).toBeGreaterThan(auditIndex);
       expect(statements.some((text) => text.includes('CREATE TABLE IF NOT EXISTS _migrations'))).toBe(
         true,
       );
-      expect(statements.filter((text) => text.includes('INSERT INTO _migrations'))).toHaveLength(3);
+      expect(statements.filter((text) => text.includes('INSERT INTO _migrations'))).toHaveLength(4);
       expect(mocks.connect).toHaveBeenCalledTimes(1);
       expect(mocks.release).toHaveBeenCalledTimes(1);
       expect(mocks.end).toHaveBeenCalledTimes(1);
@@ -231,6 +259,7 @@ describe('ordered migration DDL', () => {
         '0000_foundation.sql',
         '0001_append_only.sql',
         '0002_audit_immutable.sql',
+        '0003_ledger_constraints.sql',
       ]);
     } finally {
       await close();
