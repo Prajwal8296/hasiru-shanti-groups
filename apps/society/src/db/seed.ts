@@ -1,0 +1,104 @@
+import { and, eq } from 'drizzle-orm';
+import { hash } from '@node-rs/argon2';
+import { formatMemberNo } from '../lib/ids';
+import { getDb, type Db } from './client';
+import {
+  branches,
+  members,
+  roles,
+  society,
+  userBranches,
+  users,
+} from './schema';
+
+const ROLE_NAMES = ['admin', 'manager', 'accountant', 'collector', 'viewer'] as const;
+
+/** Idempotent demo seed: society, KA branch, role set and the admin user. */
+export async function seed(db: Db = getDb()): Promise<void> {
+  let [tenant] = await db.select().from(society).limit(1);
+  if (!tenant) {
+    [tenant] = await db
+      .insert(society)
+      .values({ name: 'Hasiru Shanti Cooperative Society', shortName: 'HSCS' })
+      .returning();
+  }
+  if (!tenant) {
+    throw new Error('Seed could not create the society');
+  }
+
+  let [branch] = await db.select().from(branches).where(eq(branches.code, 'KA')).limit(1);
+  if (!branch) {
+    [branch] = await db
+      .insert(branches)
+      .values({ societyId: tenant.id, code: 'KA', name: 'Karnataka' })
+      .returning();
+  }
+  if (!branch) {
+    throw new Error('Seed could not create the KA branch');
+  }
+
+  for (const name of ROLE_NAMES) {
+    const [existing] = await db.select().from(roles).where(eq(roles.name, name)).limit(1);
+    if (!existing) {
+      await db.insert(roles).values({ name }).onConflictDoNothing();
+    }
+  }
+  const [adminRole] = await db.select().from(roles).where(eq(roles.name, 'admin')).limit(1);
+  if (!adminRole) {
+    throw new Error('Seed could not create the admin role');
+  }
+
+  let [admin] = await db
+    .select()
+    .from(users)
+    .where(eq(users.email, 'demo@hasirushanti.in'))
+    .limit(1);
+  if (!admin) {
+    const passwordHash = await hash(process.env.SEED_USER_PASSWORD ?? 'ChangeMe123!');
+    [admin] = await db
+      .insert(users)
+      .values({
+        email: 'demo@hasirushanti.in',
+        passwordHash,
+        name: 'Demo Administrator',
+        roleId: adminRole.id,
+      })
+      .returning();
+  }
+  if (!admin) {
+    throw new Error('Seed could not create the demo admin');
+  }
+
+  const [link] = await db
+    .select()
+    .from(userBranches)
+    .where(and(eq(userBranches.userId, admin.id), eq(userBranches.branchId, branch.id)))
+    .limit(1);
+  if (!link) {
+    await db
+      .insert(userBranches)
+      .values({ userId: admin.id, branchId: branch.id })
+      .onConflictDoNothing();
+  }
+
+  const memberNo = formatMemberNo('KA', 1);
+  const [demoMember] = await db
+    .select()
+    .from(members)
+    .where(and(eq(members.branchId, branch.id), eq(members.memberNo, memberNo)))
+    .limit(1);
+  if (!demoMember) {
+    await db
+      .insert(members)
+      .values({
+        branchId: branch.id,
+        memberNo,
+        name: 'Demo Member',
+        enrollDate: '2026-01-01',
+        mobile: '9000000000',
+        aadhaarOrGst: '000000000000',
+        pan: 'ABCDE1234F',
+      })
+      .onConflictDoNothing();
+  }
+}

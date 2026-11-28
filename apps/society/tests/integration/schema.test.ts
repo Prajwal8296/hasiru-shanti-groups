@@ -1,0 +1,246 @@
+import { sql } from 'drizzle-orm';
+import { verify } from '@node-rs/argon2';
+import { describe, expect, it } from 'vitest';
+import { formatMemberNo } from '../../src/lib/ids';
+import {
+  appendAudit,
+  decryptPii,
+} from '../../src/lib/audit';
+import {
+  auditLogs,
+  branches,
+  members,
+  roles,
+  society,
+  users,
+} from '../../src/db/schema';
+import { seed } from '../../src/db/seed';
+import { db as defaultDb, getDb } from '../../src/db/client';
+import { createTestDb } from '../helpers/db';
+
+describe('foundation schema migration', () => {
+  it('creates the core tables and stores ledger amounts as bigint paise', async () => {
+    const { db, close } = await createTestDb();
+    try {
+      const result = await db.execute(sql`
+        SELECT table_name, column_name, data_type
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name IN ('branches', 'members', 'ledger_entries', 'audit_logs')
+      `);
+      const columns = result.rows as Array<{
+        table_name: string;
+        column_name: string;
+        data_type: string;
+      }>;
+
+      for (const table of ['branches', 'members', 'ledger_entries', 'audit_logs']) {
+        expect(
+          columns.some((column) => column.table_name === table),
+          `${table} should exist`,
+        ).toBe(true);
+      }
+      expect(
+        columns.find(
+          (column) =>
+            column.table_name === 'ledger_entries' && column.column_name === 'paise',
+        )?.data_type,
+      ).toBe('bigint');
+    } finally {
+      await close();
+    }
+  });
+
+  it('enforces the unique branch code and the members branch/number index', async () => {
+    const { db, close } = await createTestDb();
+    try {
+      const indexes = await db.execute(sql`
+        SELECT indexname FROM pg_indexes
+        WHERE schemaname = 'public' AND tablename IN ('branches', 'members')
+      `);
+      const names = (indexes.rows as Array<{ indexname: string }>).map(
+        (row) => row.indexname,
+      );
+      expect(names.some((name) => name.includes('branches_code'))).toBe(true);
+      expect(names.some((name) => name.includes('members_branch_id_member_no'))).toBe(true);
+
+      const [tenant] = await db
+        .insert(society)
+        .values({ name: 'Test Society' })
+        .returning();
+      await db
+        .insert(branches)
+        .values({ societyId: tenant.id, code: 'KA', name: 'Karnataka' });
+      await expect(
+        db
+          .insert(branches)
+          .values({ societyId: tenant.id, code: 'KA', name: 'Duplicate' }),
+      ).rejects.toThrow();
+    } finally {
+      await close();
+    }
+  });
+
+  it('stores KYC identifiers encrypted at rest and decrypts them on read', async () => {
+    const { db, close } = await createTestDb();
+    try {
+      const [tenant] = await db
+        .insert(society)
+        .values({ name: 'Test Society' })
+        .returning();
+      const [branch] = await db
+        .insert(branches)
+        .values({ societyId: tenant.id, code: 'KA', name: 'Karnataka' })
+        .returning();
+      const aadhaar = '123456789012';
+      const pan = 'ABCDE1234F';
+      const [member] = await db
+        .insert(members)
+        .values({
+          branchId: branch.id,
+          memberNo: formatMemberNo('KA', 1),
+          name: 'Test Member',
+          enrollDate: '2026-01-01',
+          mobile: '9876543210',
+          aadhaarOrGst: aadhaar,
+          pan,
+        })
+        .returning();
+
+      expect(member.aadhaarOrGst).toBe(aadhaar);
+      expect(member.pan).toBe(pan);
+
+      const raw = await db.execute(sql`
+        SELECT aadhaar_or_gst, pan FROM members WHERE id = ${member.id}
+      `);
+      const stored = raw.rows[0] as { aadhaar_or_gst: string; pan: string };
+      expect(stored.aadhaar_or_gst).not.toContain(aadhaar);
+      expect(stored.pan).not.toContain(pan);
+      expect(decryptPii(stored.aadhaar_or_gst)).toBe(aadhaar);
+      expect(decryptPii(stored.pan)).toBe(pan);
+    } finally {
+      await close();
+    }
+  });
+
+  it('appends audit rows with actor, branch and before/after payloads', async () => {
+    const { db, close } = await createTestDb();
+    try {
+      const [tenant] = await db
+        .insert(society)
+        .values({ name: 'Test Society' })
+        .returning();
+      const [branch] = await db
+        .insert(branches)
+        .values({ societyId: tenant.id, code: 'KA', name: 'Karnataka' })
+        .returning();
+      const [role] = await db.insert(roles).values({ name: 'viewer' }).returning();
+      const [actor] = await db
+        .insert(users)
+        .values({
+          email: 'actor@example.test',
+          passwordHash: 'hash',
+          name: 'Actor',
+          roleId: role.id,
+        })
+        .returning();
+
+      await appendAudit({
+        actorId: actor.id,
+        branchId: branch.id,
+        action: 'member.create',
+        entityType: 'member',
+        entityId: 'KA-000001',
+        before: null,
+        after: { name: 'Test Member' },
+      }, db);
+
+      const rows = await db.select().from(auditLogs);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        actorId: actor.id,
+        branchId: branch.id,
+        action: 'member.create',
+        entityType: 'member',
+        entityId: 'KA-000001',
+      });
+      expect(rows[0].before).toBeNull();
+      expect(rows[0].after).toEqual({ name: 'Test Member' });
+      expect(rows[0].createdAt).toBeInstanceOf(Date);
+      expect(Object.keys(rows[0])).not.toContain('updatedAt');
+    } finally {
+      await close();
+    }
+  });
+
+  it('routes the default db handle and appendAudit to the injected test database', async () => {
+    const { db, close } = await createTestDb();
+    try {
+      expect(getDb()).toBe(db);
+      const [tenant] = await defaultDb
+        .insert(society)
+        .values({ name: 'Default Handle Society' })
+        .returning();
+      const [branch] = await defaultDb
+        .insert(branches)
+        .values({ societyId: tenant.id, code: 'KA', name: 'Karnataka' })
+        .returning();
+      const [role] = await defaultDb.insert(roles).values({ name: 'viewer' }).returning();
+      const [actor] = await defaultDb
+        .insert(users)
+        .values({ email: 'audit@example.test', passwordHash: 'hash', name: 'Actor', roleId: role.id })
+        .returning();
+
+      await appendAudit({
+        actorId: actor.id,
+        branchId: branch.id,
+        action: 'society.create',
+        entityType: 'society',
+        entityId: tenant.id,
+        before: null,
+        after: { name: tenant.name },
+      });
+
+      expect(await db.select().from(auditLogs)).toHaveLength(1);
+    } finally {
+      await close();
+    }
+  });
+
+  it('seeds the society, KA branch, five roles and the demo admin', async () => {
+    const { db, close } = await createTestDb();
+    const originalPassword = process.env.SEED_USER_PASSWORD;
+    try {
+      process.env.SEED_USER_PASSWORD = 'SeedSecret123!';
+      await seed(db);
+
+      expect(await db.select().from(society)).toHaveLength(1);
+      const seededBranches = await db.select().from(branches);
+      expect(seededBranches).toHaveLength(1);
+      expect(seededBranches[0].code).toBe('KA');
+      const seededRoles = (await db.select().from(roles)).map((role) => role.name);
+      expect(seededRoles).toEqual([
+        'admin',
+        'manager',
+        'accountant',
+        'collector',
+        'viewer',
+      ]);
+      const seededUsers = await db.select().from(users);
+      expect(seededUsers).toHaveLength(1);
+      expect(seededUsers[0].email).toBe('demo@hasirushanti.in');
+      expect(await verify(seededUsers[0].passwordHash, 'SeedSecret123!')).toBe(true);
+
+      const demoMembers = await db.select().from(members);
+      expect(demoMembers).toHaveLength(1);
+      expect(demoMembers[0].memberNo).toBe(formatMemberNo('KA', 1));
+    } finally {
+      if (originalPassword === undefined) {
+        delete process.env.SEED_USER_PASSWORD;
+      } else {
+        process.env.SEED_USER_PASSWORD = originalPassword;
+      }
+      await close();
+    }
+  });
+});
