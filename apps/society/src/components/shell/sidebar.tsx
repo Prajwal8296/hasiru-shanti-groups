@@ -114,6 +114,16 @@ const navigation: NavItem[] = [
     ),
   },
   {
+    name: 'Financial rules',
+    href: '/settings/rules',
+    icon: (
+      <svg {...iconProps}>
+        <path d="M12 3 4 6v6c0 5 3.4 8.5 8 9 4.6-.5 8-4 8-9V6l-8-3Z" />
+        <path d="M9 12l2 2 4-4" />
+      </svg>
+    ),
+  },
+  {
     name: 'Audit log',
     href: '/settings/audit',
     icon: (
