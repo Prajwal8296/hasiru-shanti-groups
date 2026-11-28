@@ -44,6 +44,46 @@ const navigation: NavItem[] = [
     ),
   },
   {
+    name: 'Minors',
+    href: '/minors',
+    icon: (
+      <svg {...iconProps}>
+        <circle cx="12" cy="8" r="4" />
+        <path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1" />
+      </svg>
+    ),
+  },
+  {
+    name: 'Share holdings',
+    href: '/share-holdings',
+    icon: (
+      <svg {...iconProps}>
+        <rect x="3" y="5" width="18" height="14" rx="2" />
+        <path d="M3 10h18M7 15h4" />
+      </svg>
+    ),
+  },
+  {
+    name: 'Certificates',
+    href: '/share-certificates',
+    icon: (
+      <svg {...iconProps}>
+        <path d="M6 3h9l3 3v15H6z" />
+        <path d="M14 3v4h4M9 12h6M9 16h6" />
+      </svg>
+    ),
+  },
+  {
+    name: 'Form 15G/H',
+    href: '/form-15-gh',
+    icon: (
+      <svg {...iconProps}>
+        <path d="M6 3h9l3 3v15H6z" />
+        <path d="M14 3v4h4M9 11h6M9 15h6" />
+      </svg>
+    ),
+  },
+  {
     name: 'Branches',
     href: '/branches',
     icon: (
