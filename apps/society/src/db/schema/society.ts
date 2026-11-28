@@ -160,7 +160,9 @@ export const form15Records = pgTable('form15_records', {
 
 export const importBatches = pgTable('import_batches', {
   id: uuid('id').primaryKey().defaultRandom(),
-  branchId: uuid('branch_id').references(() => branches.id, { onDelete: 'restrict' }),
+  branchId: uuid('branch_id')
+    .notNull()
+    .references(() => branches.id, { onDelete: 'restrict' }),
   fileName: text('file_name'),
   rowCount: integer('row_count').notNull().default(0),
   importedCount: integer('imported_count').notNull().default(0),

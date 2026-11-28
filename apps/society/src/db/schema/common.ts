@@ -3,7 +3,11 @@ import { decryptPii, encryptPii } from '../../lib/pii';
 
 export { decryptPii, encryptPii };
 
-/** A text column whose values are encrypted on write and decrypted on read. */
+/**
+ * A text column encrypted on write. Reads deliberately return the raw
+ * ciphertext: KYC plaintext may only be obtained through
+ * `decryptPiiWithAudit`, which records the actor and branch first.
+ */
 export const encryptedText = customType<{ data: string; driverData: string }>({
   dataType() {
     return 'text';
@@ -12,6 +16,6 @@ export const encryptedText = customType<{ data: string; driverData: string }>({
     return encryptPii(value);
   },
   fromDriver(value) {
-    return decryptPii(value);
+    return value;
   },
 });

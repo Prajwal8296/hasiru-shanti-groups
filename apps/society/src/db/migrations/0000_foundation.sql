@@ -155,7 +155,7 @@ CREATE TABLE form15_records (
 
 CREATE TABLE import_batches (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  branch_id uuid REFERENCES branches(id) ON DELETE RESTRICT,
+  branch_id uuid NOT NULL REFERENCES branches(id) ON DELETE RESTRICT,
   file_name text,
   row_count integer NOT NULL DEFAULT 0,
   imported_count integer NOT NULL DEFAULT 0,
@@ -200,7 +200,7 @@ CREATE TABLE ledger_entries (
 
 CREATE TABLE rule_configs (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  branch_id uuid REFERENCES branches(id) ON DELETE RESTRICT,
+  branch_id uuid NOT NULL REFERENCES branches(id) ON DELETE RESTRICT,
   savings_rate_bps integer,
   fd_rates_bps jsonb,
   rd_rate_bps integer,
@@ -210,13 +210,28 @@ CREATE TABLE rule_configs (
   verified_at timestamptz,
   verified_by uuid REFERENCES users(id) ON DELETE SET NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
-  updated_at timestamptz NOT NULL DEFAULT now()
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  -- jsonb rate/charge amounts are decimal-digit strings, never JS numbers.
+  CONSTRAINT rule_configs_fd_rates_bps_check CHECK (
+    fd_rates_bps IS NULL
+    OR (jsonb_typeof(fd_rates_bps) = 'array' AND NOT jsonb_path_exists(
+      fd_rates_bps,
+      '$[*] ? (@.tenorMonths.type() != "string" || !(@.tenorMonths like_regex "^[0-9]+$") || @.rateBps.type() != "string" || !(@.rateBps like_regex "^[0-9]+$"))'
+    ))
+  ),
+  CONSTRAINT rule_configs_charge_schedule_check CHECK (
+    charge_schedule IS NULL
+    OR (jsonb_typeof(charge_schedule) = 'array' AND NOT jsonb_path_exists(
+      charge_schedule,
+      '$[*] ? (@.code.type() != "string" || @.paise.type() != "string" || !(@.paise like_regex "^[0-9]+$"))'
+    ))
+  )
 );
 
 CREATE TABLE rule_verifications (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   config_id uuid NOT NULL REFERENCES rule_configs(id) ON DELETE RESTRICT,
-  branch_id uuid REFERENCES branches(id) ON DELETE RESTRICT,
+  branch_id uuid NOT NULL REFERENCES branches(id) ON DELETE RESTRICT,
   verified_by uuid REFERENCES users(id) ON DELETE SET NULL,
   verified_at timestamptz NOT NULL DEFAULT now(),
   notes text

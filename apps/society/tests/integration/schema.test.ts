@@ -4,12 +4,13 @@ import { describe, expect, it } from 'vitest';
 import { formatMemberNo } from '../../src/lib/ids';
 import {
   appendAudit,
-  decryptPii,
+  decryptPiiWithAudit,
 } from '../../src/lib/audit';
 import {
   auditLogs,
   branches,
   members,
+  ruleConfigs,
   roles,
   society,
   users,
@@ -81,7 +82,7 @@ describe('foundation schema migration', () => {
     }
   });
 
-  it('stores KYC identifiers encrypted at rest and decrypts them on read', async () => {
+  it('stores KYC identifiers encrypted at rest and only decrypts through a logged path', async () => {
     const { db, close } = await createTestDb();
     try {
       const [tenant] = await db
@@ -91,6 +92,16 @@ describe('foundation schema migration', () => {
       const [branch] = await db
         .insert(branches)
         .values({ societyId: tenant.id, code: 'KA', name: 'Karnataka' })
+        .returning();
+      const [role] = await db.insert(roles).values({ name: 'viewer' }).returning();
+      const [actor] = await db
+        .insert(users)
+        .values({
+          email: 'kyc@example.test',
+          passwordHash: 'hash',
+          name: 'KYC Reader',
+          roleId: role.id,
+        })
         .returning();
       const aadhaar = '123456789012';
       const pan = 'ABCDE1234F';
@@ -107,8 +118,11 @@ describe('foundation schema migration', () => {
         })
         .returning();
 
-      expect(member.aadhaarOrGst).toBe(aadhaar);
-      expect(member.pan).toBe(pan);
+      // A plain Drizzle read returns ciphertext: no silent decryption.
+      expect(member.aadhaarOrGst).toMatch(/^enc:v1:/);
+      expect(member.pan).toMatch(/^enc:v1:/);
+      expect(member.aadhaarOrGst).not.toContain(aadhaar);
+      expect(member.pan).not.toContain(pan);
 
       const raw = await db.execute(sql`
         SELECT aadhaar_or_gst, pan FROM members WHERE id = ${member.id}
@@ -116,8 +130,121 @@ describe('foundation schema migration', () => {
       const stored = raw.rows[0] as { aadhaar_or_gst: string; pan: string };
       expect(stored.aadhaar_or_gst).not.toContain(aadhaar);
       expect(stored.pan).not.toContain(pan);
-      expect(decryptPii(stored.aadhaar_or_gst)).toBe(aadhaar);
-      expect(decryptPii(stored.pan)).toBe(pan);
+      expect((await db.select().from(members))[0].pan).toBe(stored.pan);
+
+      const decrypted = await decryptPiiWithAudit(
+        {
+          value: stored.aadhaar_or_gst,
+          actorId: actor.id,
+          branchId: branch.id,
+          entityType: 'member',
+          entityId: member.id,
+          field: 'aadhaarOrGst',
+        },
+        db,
+      );
+      expect(decrypted).toBe(aadhaar);
+
+      const auditRows = await db.select().from(auditLogs);
+      expect(auditRows).toHaveLength(1);
+      expect(auditRows[0]).toMatchObject({
+        actorId: actor.id,
+        branchId: branch.id,
+        action: 'pii.decrypt',
+        entityType: 'member',
+        entityId: member.id,
+      });
+      expect(JSON.stringify(auditRows[0].after)).not.toContain(aadhaar);
+      expect(JSON.stringify(auditRows[0].after)).not.toContain(pan);
+    } finally {
+      await close();
+    }
+  });
+
+  it('requires a branch on rule configs, verifications and import batches', async () => {
+    const { db, close } = await createTestDb();
+    try {
+      const columns = await db.execute(sql`
+        SELECT table_name, column_name, is_nullable
+        FROM information_schema.columns
+        WHERE table_schema = 'public' AND column_name = 'branch_id'
+          AND table_name IN ('rule_configs', 'rule_verifications', 'import_batches')
+      `);
+      expect(columns.rows).toHaveLength(3);
+      for (const column of columns.rows as Array<{ is_nullable: string }>) {
+        expect(column.is_nullable).toBe('NO');
+      }
+
+      const [tenant] = await db
+        .insert(society)
+        .values({ name: 'Test Society' })
+        .returning();
+      const [branch] = await db
+        .insert(branches)
+        .values({ societyId: tenant.id, code: 'KA', name: 'Karnataka' })
+        .returning();
+      await expect(
+        db.execute(sql`INSERT INTO rule_configs (branch_id) VALUES (NULL)`),
+      ).rejects.toThrow();
+      await expect(
+        db.execute(sql`INSERT INTO import_batches (branch_id) VALUES (NULL)`),
+      ).rejects.toThrow();
+      const [config] = await db
+        .insert(ruleConfigs)
+        .values({ branchId: branch.id })
+        .returning();
+      await expect(
+        db.execute(sql`
+          INSERT INTO rule_verifications (config_id, branch_id)
+          VALUES (${config.id}, NULL)
+        `),
+      ).rejects.toThrow();
+    } finally {
+      await close();
+    }
+  });
+
+  it('rejects numeric or fractional rate and charge values in rule jsonb', async () => {
+    const { db, close } = await createTestDb();
+    try {
+      const [tenant] = await db
+        .insert(society)
+        .values({ name: 'Test Society' })
+        .returning();
+      const [branch] = await db
+        .insert(branches)
+        .values({ societyId: tenant.id, code: 'KA', name: 'Karnataka' })
+        .returning();
+
+      await expect(
+        db.execute(sql`
+          INSERT INTO rule_configs (branch_id, fd_rates_bps)
+          VALUES (${branch.id}, '[{"tenorMonths":12,"rateBps":700}]'::jsonb)
+        `),
+      ).rejects.toThrow();
+      await expect(
+        db.execute(sql`
+          INSERT INTO rule_configs (branch_id, fd_rates_bps)
+          VALUES (${branch.id}, '[{"tenorMonths":"12","rateBps":1.5}]'::jsonb)
+        `),
+      ).rejects.toThrow();
+      await expect(
+        db.execute(sql`
+          INSERT INTO rule_configs (branch_id, charge_schedule)
+          VALUES (${branch.id}, '[{"code":"service","paise":1.5}]'::jsonb)
+        `),
+      ).rejects.toThrow();
+
+      const [config] = await db
+        .insert(ruleConfigs)
+        .values({
+          branchId: branch.id,
+          fdRatesBps: [{ tenorMonths: '12', rateBps: '700' }],
+          chargeSchedule: [{ code: 'service', paise: '150' }],
+        })
+        .returning();
+      expect(config.fdRatesBps).toEqual([{ tenorMonths: '12', rateBps: '700' }]);
+      expect(config.chargeSchedule).toEqual([{ code: 'service', paise: '150' }]);
     } finally {
       await close();
     }

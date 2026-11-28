@@ -9,17 +9,23 @@ import {
 import { branches } from './society';
 import { users } from './users';
 
-/** Rates are integer basis points; charges are integer paise. No defaults: money movement stays gated. */
+/**
+ * Rates are integer basis points and charges are integer paise, both stored as
+ * decimal-digit strings inside jsonb and checked by the migration. No defaults:
+ * money movement stays gated until rules are verified.
+ */
 export const ruleConfigs = pgTable('rule_configs', {
   id: uuid('id').primaryKey().defaultRandom(),
-  branchId: uuid('branch_id').references(() => branches.id, { onDelete: 'restrict' }),
+  branchId: uuid('branch_id')
+    .notNull()
+    .references(() => branches.id, { onDelete: 'restrict' }),
   savingsRateBps: integer('savings_rate_bps'),
-  fdRatesBps: jsonb('fd_rates_bps').$type<Array<{ tenorMonths: number; rateBps: number }>>(),
+  fdRatesBps: jsonb('fd_rates_bps').$type<
+    Array<{ tenorMonths: string; rateBps: string }>
+  >(),
   rdRateBps: integer('rd_rate_bps'),
   penaltyBps: integer('penalty_bps'),
-  chargeSchedule: jsonb('charge_schedule').$type<
-    Array<{ code: string; paise: number | string }>
-  >(),
+  chargeSchedule: jsonb('charge_schedule').$type<Array<{ code: string; paise: string }>>(),
   emiMethod: text('emi_method'),
   verifiedAt: timestamp('verified_at', { withTimezone: true }),
   verifiedBy: uuid('verified_by').references(() => users.id, { onDelete: 'set null' }),
@@ -32,7 +38,9 @@ export const ruleVerifications = pgTable('rule_verifications', {
   configId: uuid('config_id')
     .notNull()
     .references(() => ruleConfigs.id, { onDelete: 'restrict' }),
-  branchId: uuid('branch_id').references(() => branches.id, { onDelete: 'restrict' }),
+  branchId: uuid('branch_id')
+    .notNull()
+    .references(() => branches.id, { onDelete: 'restrict' }),
   verifiedBy: uuid('verified_by').references(() => users.id, { onDelete: 'set null' }),
   verifiedAt: timestamp('verified_at', { withTimezone: true }).notNull().defaultNow(),
   notes: text('notes'),
