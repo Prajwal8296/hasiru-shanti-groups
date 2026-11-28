@@ -87,3 +87,6 @@ export const sessions = pgTable(
   },
   (table) => [uniqueIndex('sessions_token_unique').on(table.token)],
 );
+
+export type User = typeof users.$inferSelect;
+export type Session = typeof sessions.$inferSelect;
