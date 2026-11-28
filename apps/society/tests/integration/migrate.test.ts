@@ -41,7 +41,8 @@ async function migrationState(client: PGlite) {
   `);
   const trigger = await client.query<{ tgname: string }>(`
     SELECT tgname FROM pg_trigger
-    WHERE tgname = 'share_transfers_append_only'
+    WHERE tgname IN ('share_transfers_append_only', 'audit_logs_append_only')
+    ORDER BY tgname
   `);
   return {
     names: ledger.rows.map((row) => row.name),
@@ -69,11 +70,19 @@ describe('foundation migration runner', () => {
   });
 
   it('keeps ordered migrations in separate files without duplicating triggers', () => {
-    expect(migrationFiles()).toEqual(['0000_foundation.sql', '0001_append_only.sql']);
+    expect(migrationFiles()).toEqual([
+      '0000_foundation.sql',
+      '0001_append_only.sql',
+      '0002_audit_immutable.sql',
+    ]);
     expect(foundationMigrationSql()).not.toContain('reject_append_only_mutation');
     const next = migrationSql('0001_append_only.sql');
     expect(next).toContain('reject_append_only_mutation');
     expect(next).toContain('share_certificates_certificate_no_unique');
+    const audit = migrationSql('0002_audit_immutable.sql');
+    expect(audit).toContain('audit_logs_append_only BEFORE UPDATE OR DELETE');
+    expect(audit).toContain('REVOKE UPDATE, DELETE');
+    expect(audit).toContain('GRANT SELECT, INSERT');
   });
 
   it('applies every pending file in order on a fresh database and records the ledger', async () => {
@@ -82,11 +91,19 @@ describe('foundation migration runner', () => {
       expect(await applyMigrations(pgliteDriver(client))).toEqual([
         '0000_foundation.sql',
         '0001_append_only.sql',
+        '0002_audit_immutable.sql',
       ]);
       const state = await migrationState(client);
-      expect(state.names).toEqual(['0000_foundation.sql', '0001_append_only.sql']);
+      expect(state.names).toEqual([
+        '0000_foundation.sql',
+        '0001_append_only.sql',
+        '0002_audit_immutable.sql',
+      ]);
       expect(state.indexNames).toContain('share_certificates_certificate_no_unique');
-      expect(state.triggers).toEqual(['share_transfers_append_only']);
+      expect(state.triggers).toEqual([
+        'audit_logs_append_only',
+        'share_transfers_append_only',
+      ]);
       const table = await client.query(`
         SELECT table_name FROM information_schema.tables
         WHERE table_schema = 'public' AND table_name = 'ledger_entries'
@@ -106,20 +123,31 @@ describe('foundation migration runner', () => {
       expect((await migrationState(client)).names).toEqual([
         '0000_foundation.sql',
         '0001_append_only.sql',
+        '0002_audit_immutable.sql',
       ]);
     } finally {
       await client.close();
     }
   });
 
-  it('records an already-applied foundation without re-running it, then applies 0001', async () => {
+  it('records an already-applied foundation without re-running it, then applies pending files', async () => {
     const client = new PGlite();
     try {
       await applyFoundationMigration((text) => client.exec(text));
-      expect(await applyMigrations(pgliteDriver(client))).toEqual(['0001_append_only.sql']);
+      expect(await applyMigrations(pgliteDriver(client))).toEqual([
+        '0001_append_only.sql',
+        '0002_audit_immutable.sql',
+      ]);
       const state = await migrationState(client);
-      expect(state.names).toEqual(['0000_foundation.sql', '0001_append_only.sql']);
-      expect(state.triggers).toEqual(['share_transfers_append_only']);
+      expect(state.names).toEqual([
+        '0000_foundation.sql',
+        '0001_append_only.sql',
+        '0002_audit_immutable.sql',
+      ]);
+      expect(state.triggers).toEqual([
+        'audit_logs_append_only',
+        'share_transfers_append_only',
+      ]);
       expect(state.indexNames).toContain('share_certificates_certificate_no_unique');
     } finally {
       await client.close();
@@ -142,10 +170,20 @@ describe('foundation migration runner', () => {
           ON share_transfers FOR EACH STATEMENT
           EXECUTE FUNCTION reject_append_only_mutation();
       `);
-      expect(await applyMigrations(pgliteDriver(client))).toEqual(['0001_append_only.sql']);
+      expect(await applyMigrations(pgliteDriver(client))).toEqual([
+        '0001_append_only.sql',
+        '0002_audit_immutable.sql',
+      ]);
       const state = await migrationState(client);
-      expect(state.names).toEqual(['0000_foundation.sql', '0001_append_only.sql']);
-      expect(state.triggers).toEqual(['share_transfers_append_only']);
+      expect(state.names).toEqual([
+        '0000_foundation.sql',
+        '0001_append_only.sql',
+        '0002_audit_immutable.sql',
+      ]);
+      expect(state.triggers).toEqual([
+        'audit_logs_append_only',
+        'share_transfers_append_only',
+      ]);
       expect(state.indexNames).toContain('share_certificates_certificate_no_unique');
     } finally {
       await client.close();
@@ -163,12 +201,14 @@ describe('foundation migration runner', () => {
       const statements = mocks.query.mock.calls.map((call) => call[0]);
       const foundationIndex = statements.indexOf(foundationMigrationSql());
       const nextIndex = statements.indexOf(migrationSql('0001_append_only.sql'));
+      const auditIndex = statements.indexOf(migrationSql('0002_audit_immutable.sql'));
       expect(foundationIndex).toBeGreaterThanOrEqual(0);
       expect(nextIndex).toBeGreaterThan(foundationIndex);
+      expect(auditIndex).toBeGreaterThan(nextIndex);
       expect(statements.some((text) => text.includes('CREATE TABLE IF NOT EXISTS _migrations'))).toBe(
         true,
       );
-      expect(statements.filter((text) => text.includes('INSERT INTO _migrations'))).toHaveLength(2);
+      expect(statements.filter((text) => text.includes('INSERT INTO _migrations'))).toHaveLength(3);
       expect(mocks.connect).toHaveBeenCalledTimes(1);
       expect(mocks.release).toHaveBeenCalledTimes(1);
       expect(mocks.end).toHaveBeenCalledTimes(1);
@@ -190,6 +230,7 @@ describe('ordered migration DDL', () => {
       expect(rows.rows.map((row: { name: string }) => row.name)).toEqual([
         '0000_foundation.sql',
         '0001_append_only.sql',
+        '0002_audit_immutable.sql',
       ]);
     } finally {
       await close();

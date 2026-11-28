@@ -28,6 +28,7 @@ describe('app shell markup', () => {
       ['Members', '/members'],
       ['Branches', '/branches'],
       ['Users', '/users'],
+      ['Audit log', '/settings/audit'],
       ['Settings', '/settings/roles'],
     ]) {
       expect(html).toContain(`href="${href}"`);
