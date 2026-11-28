@@ -1,7 +1,30 @@
 import { randomUUID } from 'node:crypto';
+import { isValidElement, type ReactElement, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { eq } from 'drizzle-orm';
 import { ZodError } from 'zod';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const { cookieStore } = vi.hoisted(() => ({ cookieStore: new Map<string, string>() }));
+
+vi.mock('next/headers', () => ({
+  cookies: async () => ({
+    get: (name: string) => {
+      const value = cookieStore.get(name);
+      return value === undefined ? undefined : { name, value };
+    },
+  }),
+}));
+
+vi.mock('next/navigation', () => ({
+  redirect: (path: string) => {
+    const error = new Error(`redirect:${path}`) as Error & { digest?: string };
+    error.digest = `NEXT_REDIRECT;${path}`;
+    throw error;
+  },
+}));
+
+import RulesPage from '../../src/app/(app)/settings/rules/page';
 import {
   auditLogs,
   branches,
@@ -23,6 +46,7 @@ import {
   verifyRules,
   type SaveRulesInput,
 } from '../../src/lib/rules/gate';
+import { createSession, SESSION_COOKIE_NAME } from '../../src/lib/auth/sessions';
 import { rulesSchema } from '../../src/lib/rules/schema';
 import { ForbiddenError, invalidatePermissionCache } from '../../src/lib/rbac/guards';
 import { PERMISSIONS } from '../../src/lib/rbac/permissions';
@@ -112,9 +136,39 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  cookieStore.clear();
   invalidatePermissionCache();
   await closeDb();
 });
+
+/** Render the real page with a database-backed session for the given actor. */
+async function loadRulesPage(actorId: string): Promise<ReactElement> {
+  cookieStore.set(SESSION_COOKIE_NAME, (await createSession(actorId)).token);
+  return RulesPage({ searchParams: Promise.resolve({}) });
+}
+
+/** Locate the form action wired to the "Verify rules" button. */
+function findVerifyAction(node: ReactNode): (() => Promise<void>) | undefined {
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = findVerifyAction(child);
+      if (found) {
+        return found;
+      }
+    }
+    return undefined;
+  }
+  if (!isValidElement(node)) {
+    return undefined;
+  }
+  const props = node.props as { action?: unknown; children?: ReactNode };
+  if (node.type === 'form' && typeof props.action === 'function') {
+    if (renderToStaticMarkup(props.children as ReactNode).includes('Verify rules')) {
+      return props.action as () => Promise<void>;
+    }
+  }
+  return findVerifyAction(props.children);
+}
 
 describe('financial-rule verification gate', () => {
   it('starts closed with no rules or defaults on a fresh database', async () => {
@@ -258,5 +312,35 @@ describe('financial-rule verification gate', () => {
       entityType: 'rule_config',
       entityId: saved.id,
     });
+  });
+});
+
+describe('settings/rules page access', () => {
+  it('lets a verifier-only actor view the page and reach an enabled Verify action', async () => {
+    await saveRules({ ...validRules, branchId: karnataka }, writerId);
+    const tree = await loadRulesPage(verifierId);
+    const html = renderToStaticMarkup(tree);
+
+    expect(html).toContain('Financial rules');
+    expect(html).toContain(
+      'Money movement is disabled until the financial rules are configured and verified.',
+    );
+    const verifyButton = html.match(/<button[^>]*>Verify rules<\/button>/)?.[0] ?? '';
+    expect(verifyButton).not.toMatch(/\sdisabled(?:=""|\s|>)/);
+    expect(html).not.toContain('name="savingsRateBps"');
+    expect(findVerifyAction(tree)).toBeTypeOf('function');
+  });
+
+  it('keeps the Verify action guarded when a configure-only actor invokes it', async () => {
+    await saveRules({ ...validRules, branchId: karnataka }, writerId);
+    const verifyAction = findVerifyAction(await loadRulesPage(verifierId));
+    expect(verifyAction).toBeTypeOf('function');
+
+    cookieStore.set(SESSION_COOKIE_NAME, (await createSession(writerId)).token);
+    await expect(verifyAction!()).rejects.toBeInstanceOf(ForbiddenError);
+  });
+
+  it('refuses the page to an actor with neither rules grant', async () => {
+    await expect(loadRulesPage(viewerId)).rejects.toBeInstanceOf(ForbiddenError);
   });
 });

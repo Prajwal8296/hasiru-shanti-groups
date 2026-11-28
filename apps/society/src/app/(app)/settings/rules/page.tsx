@@ -6,8 +6,9 @@ import { Card, CardDescription, CardTitle } from '../../../../components/ui/card
 import { FormField } from '../../../../components/ui/form-field';
 import { Input } from '../../../../components/ui/input';
 import { Select } from '../../../../components/ui/select';
+import { requireUser } from '../../../../lib/auth/require-user';
 import { listBranches } from '../../../../lib/branches/service';
-import { assertPermission, hasPermission } from '../../../../lib/rbac/guards';
+import { assertPermission, ForbiddenError, hasPermission } from '../../../../lib/rbac/guards';
 import { PERMISSIONS } from '../../../../lib/rbac/permissions';
 import { getRules, rulesSchema, saveRules, verifyRules } from '../../../../lib/rules/gate';
 
@@ -44,13 +45,28 @@ function formatRate(bps: number | null): string {
 }
 
 export default async function RulesPage({ searchParams }: PageProps) {
-  const user = await assertPermission(PERMISSIONS.RULES_CONFIGURE);
+  // Viewing is allowed with either grant: a verifier-only accountant must be
+  // able to reach the Verify action. Each mutation below keeps its own check.
+  const user = await requireUser();
+  const canConfigure = hasPermission(user, PERMISSIONS.RULES_CONFIGURE);
   const canVerify = hasPermission(user, PERMISSIONS.RULES_VERIFY);
-  const [rules, branches, params] = await Promise.all([
-    getRules(),
-    listBranches(user.id),
-    searchParams,
-  ]);
+  if (!canConfigure && !canVerify) {
+    throw new ForbiddenError(
+      `Missing permission: ${PERMISSIONS.RULES_CONFIGURE} or ${PERMISSIONS.RULES_VERIFY}`,
+    );
+  }
+  const [rules, params] = await Promise.all([getRules(), searchParams]);
+  let branches: Awaited<ReturnType<typeof listBranches>> = [];
+  if (canConfigure) {
+    try {
+      branches = await listBranches(user.id);
+    } catch (error) {
+      // Branch names are display-only here; a rules grant alone allows viewing.
+      if (!(error instanceof ForbiddenError)) {
+        throw error;
+      }
+    }
+  }
   const verified = rules?.verifiedAt != null;
   const branchNames = new Map(branches.map((branch) => [branch.id, branch.name]));
   const message =
@@ -195,7 +211,7 @@ export default async function RulesPage({ searchParams }: PageProps) {
         ) : null}
       </Card>
 
-      {branches.length > 0 ? (
+      {canConfigure && branches.length > 0 ? (
         <Card>
           <CardTitle>Configure rules</CardTitle>
           <CardDescription>
