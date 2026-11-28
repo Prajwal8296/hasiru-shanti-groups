@@ -3,6 +3,7 @@ import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { db } from '../../db/client';
 import { users, type User } from '../../db/schema';
+import { refreshAccess } from '../rbac/permissions';
 import { getSession, SESSION_COOKIE_NAME } from './sessions';
 
 export type { User } from '../../db/schema';
@@ -27,5 +28,7 @@ export async function requireUser(): Promise<User> {
   if (!user) {
     redirect('/login');
   }
+  // Prime the synchronous role/branch guards from server-side data.
+  await refreshAccess(user);
   return user;
 }
