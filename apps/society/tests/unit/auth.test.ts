@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { hash as argonHash } from '@node-rs/argon2';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -28,7 +29,12 @@ import { POST as logout } from '../../src/app/api/auth/logout/route';
 import { db, roles, sessions, users } from '../../src/db';
 import type { Db } from '../../src/db/client';
 import { seed } from '../../src/db/seed';
-import { hashPassword, verifyPassword } from '../../src/lib/auth/password';
+import * as passwordModule from '../../src/lib/auth/password';
+import {
+  DUMMY_PASSWORD_HASH,
+  hashPassword,
+  verifyPassword,
+} from '../../src/lib/auth/password';
 import { requireUser } from '../../src/lib/auth/require-user';
 import {
   createSession,
@@ -116,6 +122,19 @@ describe('password hashing', () => {
     expect(first).not.toBe(second);
     expect(await verifyPassword('not-an-argon2-hash', 'same-password')).toBe(false);
   });
+
+  it('verifies using the parameters encoded in the stored hash', async () => {
+    // A stronger legacy/upgraded hash must still verify even though the
+    // verifier's current policy parameters are different.
+    const strongerHash = await argonHash('upgraded-password', {
+      memoryCost: 32_768,
+      timeCost: 3,
+      parallelism: 1,
+    });
+    expect(await verifyPassword(strongerHash, 'upgraded-password')).toBe(true);
+    expect(await verifyPassword(strongerHash, 'wrong-password')).toBe(false);
+    expect(await verifyPassword(DUMMY_PASSWORD_HASH, 'hasiru-shanti-dummy-password')).toBe(true);
+  });
 });
 
 describe('database-backed sessions', () => {
@@ -199,6 +218,35 @@ describe('POST /api/auth/login', () => {
     expect(response.status).toBe(401);
     expect(response.cookies.get(SESSION_COOKIE_NAME)).toBeUndefined();
     expect(await db.select().from(sessions)).toHaveLength(0);
+  });
+
+  it('runs Argon2 against a fixed dummy hash for unknown and inactive emails', async () => {
+    await seed(db);
+    await insertUser({ email: 'inactive-login@example.test', isActive: false });
+    const verifySpy = vi.spyOn(passwordModule, 'verifyPassword');
+
+    try {
+      const unknown = await login(
+        jsonLoginRequest({ email: 'nobody@example.test', password: 'wrong-password' }),
+      );
+      const inactive = await login(
+        jsonLoginRequest({ email: 'inactive-login@example.test', password: 'wrong-password' }),
+      );
+      const known = await login(
+        jsonLoginRequest({ email: DEMO_EMAIL, password: 'wrong-password' }),
+      );
+
+      expect([unknown.status, inactive.status, known.status]).toEqual([401, 401, 401]);
+      expect(verifySpy).toHaveBeenCalledTimes(3);
+      // No user-enumeration shortcut: every failure performs a verification.
+      expect(verifySpy.mock.calls[0]![0]).toBe(DUMMY_PASSWORD_HASH);
+      expect(verifySpy.mock.calls[1]![0]).toBe(DUMMY_PASSWORD_HASH);
+      expect(verifySpy.mock.calls[2]![0]).not.toBe(DUMMY_PASSWORD_HASH);
+      expect(verifySpy.mock.calls[2]![0]).toMatch(/^\$argon2id\$/);
+      expect(await db.select().from(sessions)).toHaveLength(0);
+    } finally {
+      verifySpy.mockRestore();
+    }
   });
 
   it('accepts native form submissions from the login page', async () => {

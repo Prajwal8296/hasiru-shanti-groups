@@ -3,7 +3,7 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { db } from '../../../../db/client';
 import { users } from '../../../../db/schema';
-import { verifyPassword } from '../../../../lib/auth/password';
+import { DUMMY_PASSWORD_HASH, verifyPassword } from '../../../../lib/auth/password';
 import {
   createSession,
   SESSION_COOKIE_NAME,
@@ -46,7 +46,8 @@ export async function POST(request: Request): Promise<NextResponse> {
 
   const email = parsed.data.email.trim().toLowerCase();
   const [user] = await db.select().from(users).where(eq(users.email, email)).limit(1);
-  const passwordMatches = user ? await verifyPassword(user.passwordHash, parsed.data.password) : false;
+  const storedHash = user?.isActive ? user.passwordHash : DUMMY_PASSWORD_HASH;
+  const passwordMatches = await verifyPassword(storedHash, parsed.data.password);
   if (!user || !user.isActive || !passwordMatches) {
     const isForm = (request.headers.get('content-type') ?? '').includes('form');
     return isForm

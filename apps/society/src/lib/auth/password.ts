@@ -7,15 +7,23 @@ const HASH_OPTIONS = {
   parallelism: 1,
 } as const;
 
+/**
+ * Fixed Argon2id hash of a password no user can have. Unknown or inactive
+ * emails are verified against this hash so every failed sign-in pays the same
+ * Argon2 cost and does not leak whether an email exists.
+ */
+export const DUMMY_PASSWORD_HASH =
+  '$argon2id$v=19$m=19456,t=2,p=1$s+vtD/BlKQOG87mlXnsaQQ$pWAhQz5Ltvg40tWAhDRxMAqiuPPU4A3uKXG0IgZlWlM';
+
 /** Argon2id hash of a password; the plaintext is never stored. */
 export function hashPassword(password: string): Promise<string> {
   return hash(password, HASH_OPTIONS);
 }
 
-/** Constant-time comparison; malformed or unverifiable hashes are simply false. */
-export async function verifyPassword(hashValue: string, password: string): Promise<boolean> {
+/** Compare using only the parameters encoded in the stored hash. */
+export async function verifyPassword(hash: string, password: string): Promise<boolean> {
   try {
-    return await verify(hashValue, password, HASH_OPTIONS);
+    return await verify(hash, password);
   } catch {
     return false;
   }
