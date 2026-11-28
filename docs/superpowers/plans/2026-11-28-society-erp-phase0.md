@@ -6,7 +6,7 @@
 
 **Architecture:** A new `apps/society` Next.js App Router application inside the existing pnpm/Turborepo monorepo. Server components read from PostgreSQL via Drizzle; all mutations run through service functions that enforce permissions, branch scope and audit in one transaction. Financial records are append-only; money is integer paise; no money-moving configuration is enabled until explicitly verified.
 
-**Tech Stack:** Next.js App Router (React 19), TypeScript 5.9+, PostgreSQL 16+, Drizzle ORM, Zod 4.1+, Tailwind CSS 4, Radix primitives, Argon2id (`@node-rs/argon2`), Vitest 3.2+, Playwright 1.56+ (versions already pinned in the workspace are reused).
+**Tech Stack:** Next.js App Router (React 19), TypeScript 5.9+, PostgreSQL 16+ in production, Drizzle ORM, Zod 4.1+, Tailwind CSS 4, Radix primitives, Argon2id (`@node-rs/argon2`), Vitest 3.2+, Playwright 1.56+ (versions already pinned in the workspace are reused). Tests use PGlite (`@electric-sql/pglite`) as an embedded Postgres because no local Postgres server or Docker exists in this environment.
 
 **Spec:** `docs/superpowers/specs/2026-11-28-society-erp-design.md` — read it alongside this plan. Supporting evidence: `docs/superpowers/recon/2026-11-28-hubco-demo-recon.md`, `docs/superpowers/recon/2026-11-28-regulatory-and-domain-research.md`.
 
@@ -119,14 +119,14 @@ apps/society/
 ### Task 3: Foundation database schema and migration
 
 **Files:**
-- Create: `apps/society/src/db/client.ts`, `apps/society/src/db/schema/{common,society,users,ledger,rules,audit}.ts`, `apps/society/src/db/migrations/0000_foundation.sql`, `apps/society/src/db/seed.ts`, `apps/society/src/lib/audit.ts`
+- Create: `apps/society/src/db/client.ts`, `apps/society/src/db/schema/{common,society,users,ledger,rules,audit}.ts`, `apps/society/src/db/migrations/0000_foundation.sql`, `apps/society/src/db/seed.ts`, `apps/society/src/lib/audit.ts`, `apps/society/tests/helpers/db.ts`
 - Test: `apps/society/tests/integration/schema.test.ts`
 
 **Interfaces:**
 - Consumes: `formatMemberNo` from Task 2.
-- Produces: `db` (`NodePgDatabase`) from `src/db/client.ts`; `appendAudit(input: {actorId:string; branchId:string; action:string; entityType:string; entityId:string; before:unknown; after:unknown}, tx?: DbTx): Promise<void>`; `encryptPii(value: string): string`; `decryptPii(value: string): string`; tables `society`, `branches`, `users`, `roles`, `permissions`, `rolePermissions`, `userBranches`, `sessions`, `ledgerAccounts`, `vouchers`, `ledgerEntries`, `ruleConfigs`, `ruleVerifications`, `auditLogs`, `members`, `minors`, `shareHoldings`, `shareCertificates`, `shareTransfers`, `form15Records`, `importBatches`. All monetary columns `bigint`; all rate columns `integer` basis points; every scoped table has `branchId`.
+- Produces: `type Db = PgDatabase<typeof schema>` (base Drizzle type satisfied by both the production `pg` driver and PGlite); `getDb(): Db` from `src/db/client.ts`; `createTestDb(): Promise<{db: Db; close: () => Promise<void>}>` from `tests/helpers/db.ts` using PGlite and the same migration; `appendAudit(input: {actorId:string; branchId:string; action:string; entityType:string; entityId:string; before:unknown; after:unknown}, tx?: Db): Promise<void>`; `encryptPii(value: string): string`; `decryptPii(value: string): string`; tables `society`, `branches`, `users`, `roles`, `permissions`, `rolePermissions`, `userBranches`, `sessions`, `ledgerAccounts`, `vouchers`, `ledgerEntries`, `ruleConfigs`, `ruleVerifications`, `auditLogs`, `members`, `minors`, `shareHoldings`, `shareCertificates`, `shareTransfers`, `form15Records`, `importBatches`. All monetary columns `bigint`; all rate columns `integer` basis points; every scoped table has `branchId`.
 
-- [ ] **Step 1: Write a failing integration test** that applies `0000_foundation.sql` to a clean test database and asserts `branches`, `members`, `ledgerEntries`, `auditLogs` exist and `ledgerEntries.paise` is `bigint`.
+- [ ] **Step 1: Write a failing integration test** using `createTestDb()` (PGlite, no external server) that applies `0000_foundation.sql` and asserts `branches`, `members`, `ledgerEntries`, `auditLogs` exist and `ledgerEntries.paise` is `bigint`.
 - [ ] **Step 2: Run it — expected FAIL** (no migration).
 - [ ] **Step 3: Write the Drizzle schemas and migration SQL**, including unique index on `branches.code`, foreign keys, an index on `members(branchId, memberNo)`, and encrypted-at-rest columns for `aadhaarOrGst`/`pan` via `encryptPii`/`decryptPii`; implement `appendAudit`; write `seed.ts` inserting one society, one branch `KA`, the roles `admin`, `manager`, `accountant`, `collector`, `viewer`, and an admin user `demo@hasirushanti.in` with password from `SEED_USER_PASSWORD` (default `ChangeMe123!`).
 - [ ] **Step 4: Run the test — expected PASS.**
