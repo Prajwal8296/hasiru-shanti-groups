@@ -24,9 +24,12 @@ vi.mock('next/navigation', () => ({
   },
 }));
 
+import HomePage from '../../src/app/(app)/page';
+import { POST as lock } from '../../src/app/api/auth/lock/route';
 import { POST as login } from '../../src/app/api/auth/login/route';
 import { POST as logout } from '../../src/app/api/auth/logout/route';
-import { db, roles, sessions, users } from '../../src/db';
+import { POST as unlock } from '../../src/app/api/auth/unlock/route';
+import { auditLogs, db, roles, sessions, users } from '../../src/db';
 import type { Db } from '../../src/db/client';
 import { seed } from '../../src/db/seed';
 import * as passwordModule from '../../src/lib/auth/password';
@@ -40,8 +43,10 @@ import {
   createSession,
   destroySession,
   getSession,
+  lockSession,
   SESSION_COOKIE_NAME,
   SESSION_TTL_SECONDS,
+  unlockSession,
 } from '../../src/lib/auth/sessions';
 import { createTestDb } from '../helpers/db';
 
@@ -277,5 +282,112 @@ describe('POST /api/auth/logout', () => {
     expect(new URL(response.headers.get('location')!, 'http://localhost').pathname).toBe('/login');
     expect(response.cookies.get(SESSION_COOKIE_NAME)?.maxAge).toBe(0);
     expect(await getSession(token)).toBeNull();
+  });
+});
+
+/** Native form and JSON unlock requests, independent of any email field. */
+function unlockRequest(password: string, json = false): Request {
+  const headers = json
+    ? { 'content-type': 'application/json' }
+    : { 'content-type': 'application/x-www-form-urlencoded' };
+  return new Request('http://localhost/api/auth/unlock', {
+    method: 'POST',
+    headers,
+    body: json
+      ? JSON.stringify({ password })
+      : new URLSearchParams({ password }),
+  });
+}
+
+const lockRequest = () => new Request('http://localhost/api/auth/lock', { method: 'POST' });
+
+describe('session lock screen', () => {
+  async function signedInAdmin(): Promise<{ token: string; adminId: string }> {
+    await seed(db);
+    const response = await login(
+      jsonLoginRequest({ email: DEMO_EMAIL, password: DEMO_PASSWORD }),
+    );
+    const token = response.cookies.get(SESSION_COOKIE_NAME)!.value;
+    cookieStore.set(SESSION_COOKIE_NAME, token);
+    const [admin] = await db.select().from(users).where(eq(users.email, DEMO_EMAIL));
+    return { token, adminId: admin!.id };
+  }
+
+  it('locks only the current session, blocks app routes and audits the lock', async () => {
+    const { token, adminId } = await signedInAdmin();
+    const response = await lock(lockRequest());
+
+    expect(response.status).toBe(303);
+    expect(new URL(response.headers.get('location')!, 'http://localhost').pathname).toBe(
+      '/lockscreen',
+    );
+    const session = await getSession(token);
+    expect(session?.lockedAt).toBeInstanceOf(Date);
+    expect(session?.lockedBy).toBe(adminId);
+    expect(await redirectedTo(() => requireUser())).toBe('/lockscreen');
+    // The real dashboard uses requireUser, so a trip to "/" cannot unlock it.
+    expect(await redirectedTo(() => HomePage())).toBe('/lockscreen');
+    expect((await getSession(token))?.lockedAt).not.toBeNull();
+    // The lock screen itself can still identify the user.
+    expect((await requireUser({ allowLocked: true })).id).toBe(adminId);
+
+    const logs = await db.select().from(auditLogs);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatchObject({
+      action: 'session.lock',
+      entityType: 'session',
+      entityId: session!.id,
+      actorId: adminId,
+    });
+  });
+
+  it('rejects a wrong password without unlocking or minting another session', async () => {
+    const { token } = await signedInAdmin();
+    expect(await lockSession(token)).toBe(true);
+    const sessionsBefore = await db.select().from(sessions);
+
+    const form = await unlock(unlockRequest('wrong-password'));
+    expect(form.status).toBe(303);
+    expect(new URL(form.headers.get('location')!, 'http://localhost').pathname).toBe('/lockscreen');
+    expect(form.headers.get('location')).toContain('error=invalid');
+
+    const json = await unlock(unlockRequest('wrong-password', true));
+    expect(json.status).toBe(401);
+    expect((await getSession(token))?.lockedAt).toBeInstanceOf(Date);
+    expect(await redirectedTo(() => requireUser())).toBe('/lockscreen');
+    expect(await db.select().from(sessions)).toEqual(sessionsBefore);
+    expect((await db.select().from(auditLogs)).map((log) => log.action)).toEqual(['session.lock']);
+  });
+
+  it('unlocks the same session with the current user password and audits it', async () => {
+    const { token, adminId } = await signedInAdmin();
+    expect(await lockSession(token)).toBe(true);
+    const sessionsBefore = await db.select().from(sessions);
+
+    const response = await unlock(unlockRequest(DEMO_PASSWORD));
+    expect(response.status).toBe(303);
+    expect(new URL(response.headers.get('location')!, 'http://localhost').pathname).toBe('/');
+
+    expect((await getSession(token))?.lockedAt).toBeNull();
+    expect((await requireUser()).id).toBe(adminId);
+    // No second session was created by the unlock: the same token is still in
+    // the database, just with the lock flag cleared.
+    expect((await db.select().from(sessions)).map((row) => row.token)).toEqual(
+      sessionsBefore.map((row) => row.token),
+    );
+    expect((await db.select().from(auditLogs)).map((log) => log.action)).toEqual([
+      'session.lock',
+      'session.unlock',
+    ]);
+  });
+
+  it('does not unlock when the password belongs to a different user', async () => {
+    const { token } = await signedInAdmin();
+    expect(await lockSession(token)).toBe(true);
+    const other = await insertUser({ email: 'other@example.test' });
+
+    expect(await unlockSession(token, 'correct-horse-battery-staple')).toBe('invalid-password');
+    expect(other.id).toBeTruthy();
+    expect((await getSession(token))?.lockedAt).toBeInstanceOf(Date);
   });
 });

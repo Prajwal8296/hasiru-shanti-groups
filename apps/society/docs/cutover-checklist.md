@@ -63,8 +63,29 @@ assignment to the target branch.
       scoped to the same branch.
 - [ ] Record any rejected rows and their resolution in the cutover log.
 
-## 5. Go-live gate
+## 5. Bootstrap a fresh deployment (before the go-live gate)
 
+Run these in order on the target database, from `apps/society`:
+
+- [ ] `pnpm db:migrate` — apply the ordered migrations. A fresh database has
+      **zero users** until the next step.
+- [ ] `SEED_USER_PASSWORD='<strong password>' pnpm db:seed` — the CLI refuses a
+      non-empty database and refuses the default `ChangeMe123!` password outside
+      development/test. It creates the society, the `KA` branch, the five roles,
+      the permission matrix and the first admin (`demo@hasirushanti.in`).
+- [ ] `NEW_PASSWORD='<society-owned password>' pnpm db:change-password -- --email demo@hasirushanti.in`
+      — rotate the seeded password before anyone signs in. The CLI applies the
+      same no-default-password rule.
+- [ ] Sign in at `/login`, confirm access, and use **Lock screen** whenever you
+      step away from the desk.
+- [ ] Configure and **verify** financial rules at `/settings/rules`. Posting and
+      reversals are blocked, in the same transaction, until the target branch's
+      rules are verified; a later save closes the gate again.
+
+## 6. Go-live gate
+
+- [ ] Bootstrap steps above completed: migrated, seeded, password rotated and
+      rules verified.
 - [ ] Source freeze confirmed and delta file (if any) imported and reconciled.
 - [ ] Finance rules configured **and verified**; money movement stays disabled
       until verification passes.

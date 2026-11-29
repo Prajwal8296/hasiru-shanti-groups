@@ -76,10 +76,38 @@ export async function getRules(): Promise<RuleConfig | null> {
   return (await latestConfig()) ?? null;
 }
 
-/** The go-live gate: fail closed until the current config has been verified. */
-export async function assertRulesVerified(): Promise<void> {
+/**
+ * The go-live gate: fail closed until the current config has been verified.
+ * With a branch id, only that branch's verified config counts; a verified
+ * config saved for another branch must never unlock money movement here.
+ */
+export async function assertRulesVerified(branchId?: string): Promise<void> {
+  if (branchId !== undefined) {
+    await db.transaction(async (tx) => assertRulesVerifiedInTx(tx, branchId));
+    return;
+  }
   const config = await getRules();
   if (!config || config.verifiedAt === null) {
+    throw new RulesNotVerifiedError();
+  }
+}
+
+/**
+ * Transaction-scoped variant for the ledger: the same advisory lock used by
+ * saves and verification serializes the check with config changes, and the
+ * config is read from the supplied transaction so the gate observes the same
+ * committed state as the posting that follows it. Must be called before any
+ * write in the posting/reversal transaction.
+ */
+export async function assertRulesVerifiedInTx(tx: Db, branchId: string): Promise<void> {
+  await lockRules(tx);
+  const [config] = await tx
+    .select()
+    .from(ruleConfigs)
+    .where(and(eq(ruleConfigs.branchId, branchId), isNotNull(ruleConfigs.verifiedAt)))
+    .orderBy(desc(ruleConfigs.updatedAt), desc(ruleConfigs.createdAt), desc(ruleConfigs.id))
+    .limit(1);
+  if (!config) {
     throw new RulesNotVerifiedError();
   }
 }

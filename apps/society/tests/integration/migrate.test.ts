@@ -79,6 +79,7 @@ describe('foundation migration runner', () => {
       '0001_append_only.sql',
       '0002_audit_immutable.sql',
       '0003_ledger_constraints.sql',
+      '0004_session_lock.sql',
     ]);
     expect(foundationMigrationSql()).not.toContain('reject_append_only_mutation');
     const next = migrationSql('0001_append_only.sql');
@@ -93,6 +94,9 @@ describe('foundation migration runner', () => {
     expect(ledger).toContain('ledger_accounts_branch_code_unique');
     expect(ledger).toContain('vouchers_reversal_of_unique');
     expect(ledger).toContain('vouchers_append_only BEFORE UPDATE OR DELETE');
+    const lock = migrationSql('0004_session_lock.sql');
+    expect(lock).toContain('ALTER TABLE sessions ADD COLUMN locked_at timestamptz');
+    expect(lock).toContain('sessions_locked_user_idx');
   });
 
   it('applies every pending file in order on a fresh database and records the ledger', async () => {
@@ -103,6 +107,7 @@ describe('foundation migration runner', () => {
         '0001_append_only.sql',
         '0002_audit_immutable.sql',
         '0003_ledger_constraints.sql',
+        '0004_session_lock.sql',
       ]);
       const state = await migrationState(client);
       expect(state.names).toEqual([
@@ -110,6 +115,7 @@ describe('foundation migration runner', () => {
         '0001_append_only.sql',
         '0002_audit_immutable.sql',
         '0003_ledger_constraints.sql',
+        '0004_session_lock.sql',
       ]);
       expect(state.indexNames).toContain('share_certificates_certificate_no_unique');
       expect(state.indexNames).toContain('vouchers_voucher_no_unique');
@@ -142,6 +148,7 @@ describe('foundation migration runner', () => {
         '0001_append_only.sql',
         '0002_audit_immutable.sql',
         '0003_ledger_constraints.sql',
+        '0004_session_lock.sql',
       ]);
     } finally {
       await client.close();
@@ -156,6 +163,7 @@ describe('foundation migration runner', () => {
         '0001_append_only.sql',
         '0002_audit_immutable.sql',
         '0003_ledger_constraints.sql',
+        '0004_session_lock.sql',
       ]);
       const state = await migrationState(client);
       expect(state.names).toEqual([
@@ -163,6 +171,7 @@ describe('foundation migration runner', () => {
         '0001_append_only.sql',
         '0002_audit_immutable.sql',
         '0003_ledger_constraints.sql',
+        '0004_session_lock.sql',
       ]);
       expect(state.triggers).toEqual([
         'audit_logs_append_only',
@@ -196,6 +205,7 @@ describe('foundation migration runner', () => {
         '0001_append_only.sql',
         '0002_audit_immutable.sql',
         '0003_ledger_constraints.sql',
+        '0004_session_lock.sql',
       ]);
       const state = await migrationState(client);
       expect(state.names).toEqual([
@@ -203,6 +213,7 @@ describe('foundation migration runner', () => {
         '0001_append_only.sql',
         '0002_audit_immutable.sql',
         '0003_ledger_constraints.sql',
+        '0004_session_lock.sql',
       ]);
       expect(state.triggers).toEqual([
         'audit_logs_append_only',
@@ -229,14 +240,16 @@ describe('foundation migration runner', () => {
       const nextIndex = statements.indexOf(migrationSql('0001_append_only.sql'));
       const auditIndex = statements.indexOf(migrationSql('0002_audit_immutable.sql'));
       const ledgerIndex = statements.indexOf(migrationSql('0003_ledger_constraints.sql'));
+      const lockIndex = statements.indexOf(migrationSql('0004_session_lock.sql'));
       expect(foundationIndex).toBeGreaterThanOrEqual(0);
       expect(nextIndex).toBeGreaterThan(foundationIndex);
       expect(auditIndex).toBeGreaterThan(nextIndex);
       expect(ledgerIndex).toBeGreaterThan(auditIndex);
+      expect(lockIndex).toBeGreaterThan(ledgerIndex);
       expect(statements.some((text) => text.includes('CREATE TABLE IF NOT EXISTS _migrations'))).toBe(
         true,
       );
-      expect(statements.filter((text) => text.includes('INSERT INTO _migrations'))).toHaveLength(4);
+      expect(statements.filter((text) => text.includes('INSERT INTO _migrations'))).toHaveLength(5);
       expect(mocks.connect).toHaveBeenCalledTimes(1);
       expect(mocks.release).toHaveBeenCalledTimes(1);
       expect(mocks.end).toHaveBeenCalledTimes(1);
@@ -251,6 +264,30 @@ describe('foundation migration runner', () => {
 });
 
 describe('ordered migration DDL', () => {
+  it('adds the nullable session lock column and its partial index', async () => {
+    const { db, close } = await createTestDb();
+    try {
+      const columns = await db.execute(sql`
+        SELECT column_name, is_nullable FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'sessions'
+          AND column_name IN ('locked_at', 'locked_by')
+        ORDER BY column_name
+      `);
+      expect(columns.rows).toEqual([
+        { column_name: 'locked_at', is_nullable: 'YES' },
+        { column_name: 'locked_by', is_nullable: 'YES' },
+      ]);
+      const indexes = await db.execute(sql`
+        SELECT indexname FROM pg_indexes
+        WHERE schemaname = 'public' AND tablename = 'sessions'
+          AND indexname = 'sessions_locked_user_idx'
+      `);
+      expect(indexes.rows).toHaveLength(1);
+    } finally {
+      await close();
+    }
+  });
+
   it('exposes the ledger through the injected test database', async () => {
     const { db, close } = await createTestDb();
     try {
@@ -260,6 +297,7 @@ describe('ordered migration DDL', () => {
         '0001_append_only.sql',
         '0002_audit_immutable.sql',
         '0003_ledger_constraints.sql',
+        '0004_session_lock.sql',
       ]);
     } finally {
       await close();

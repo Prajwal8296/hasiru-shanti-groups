@@ -65,8 +65,9 @@ export default async function RolesPage({ searchParams }: PageProps) {
       <div>
         <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Roles and permissions</h1>
         <p className="mt-1 text-sm text-slate-600">
-          The saved matrix is authoritative for every role, including admin. Clearing all boxes
-          removes every grant.
+          The saved matrix is authoritative for every role. Only an admin may change the admin
+          role, you cannot edit your own role, and the last admin or user.manage holder cannot be
+          removed. Clearing all boxes removes that role's grants.
         </p>
       </div>
 

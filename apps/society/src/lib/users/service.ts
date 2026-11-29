@@ -1,4 +1,4 @@
-import { asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, eq, inArray, ne } from 'drizzle-orm';
 import { z } from 'zod';
 import { hashPassword } from '../auth/password';
 import { appendAudit } from '../audit';
@@ -14,6 +14,7 @@ import {
 } from '../../db/schema';
 import {
   assertBranchAccess,
+  cachedRoleName,
   ForbiddenError,
   hasPermission,
   invalidatePermissionCache,
@@ -107,6 +108,69 @@ async function assertBranchesExist(branchIds: readonly string[]): Promise<void> 
   if (found.length !== branchIds.length) {
     throw new Error('Branch not found');
   }
+}
+
+/** Role name as stored; the seeded admin role is the protected one. */
+async function roleName(tx: Db, roleId: string): Promise<string | undefined> {
+  const [row] = await tx.select({ name: roles.name }).from(roles).where(eq(roles.id, roleId)).limit(1);
+  return row?.name;
+}
+
+/** Whether a role currently holds `user.manage` in the authoritative matrix. */
+async function roleGrantsManage(tx: Db, roleId: string): Promise<boolean> {
+  const [grant] = await tx
+    .select({ id: permissions.id })
+    .from(rolePermissions)
+    .innerJoin(permissions, eq(permissions.id, rolePermissions.permissionId))
+    .where(and(eq(rolePermissions.roleId, roleId), eq(permissions.key, PERMISSIONS.USER_MANAGE)))
+    .limit(1);
+  return grant !== undefined;
+}
+
+/** Active users with `user.manage`, optionally excluding a user or a role. */
+async function activeManagers(
+  tx: Db,
+  exclude: { userId?: string; roleId?: string } = {},
+): Promise<number> {
+  const conditions = [eq(users.isActive, true), eq(permissions.key, PERMISSIONS.USER_MANAGE)];
+  if (exclude.userId !== undefined) {
+    conditions.push(ne(users.id, exclude.userId));
+  }
+  if (exclude.roleId !== undefined) {
+    conditions.push(ne(users.roleId, exclude.roleId));
+  }
+  const rows = await tx
+    .selectDistinct({ id: users.id })
+    .from(users)
+    .innerJoin(rolePermissions, eq(rolePermissions.roleId, users.roleId))
+    .innerJoin(permissions, eq(permissions.id, rolePermissions.permissionId))
+    .where(and(...conditions));
+  return rows.length;
+}
+
+/** Active users holding the protected admin role, excluding one user. */
+async function activeAdmins(tx: Db, excludeUserId?: string): Promise<number> {
+  const [adminRole] = await tx
+    .select({ id: roles.id })
+    .from(roles)
+    .where(eq(roles.name, 'admin'))
+    .limit(1);
+  if (!adminRole) {
+    return 0;
+  }
+  const rows = await tx
+    .select({ id: users.id })
+    .from(users)
+    .where(
+      excludeUserId === undefined
+        ? and(eq(users.isActive, true), eq(users.roleId, adminRole.id))
+        : and(
+            eq(users.isActive, true),
+            eq(users.roleId, adminRole.id),
+            ne(users.id, excludeUserId),
+          ),
+    );
+  return rows.length;
 }
 
 /**
@@ -283,10 +347,26 @@ export async function createUser(input: CreateUserInput, actorId: string): Promi
 
 export async function assignRole(userId: string, roleId: string, actorId: string): Promise<void> {
   const actor = await authorizeActor(actorId);
+  if (userId === actor.id) {
+    // Self-service role changes would let any user.manage holder promote
+    // themselves to admin. Another administrator must do it.
+    throw new ForbiddenError('You cannot change your own role');
+  }
   const { user: target, branchIds } = await loadTarget(userId, actor);
   await assertRoleExists(roleId);
 
   await db.transaction(async (tx) => {
+    const beforeAdmin = (await roleName(tx, target.roleId)) === 'admin';
+    const afterAdmin = (await roleName(tx, roleId)) === 'admin';
+    if (beforeAdmin && !afterAdmin && (await activeAdmins(tx)) <= 1) {
+      throw new ForbiddenError('Cannot demote the last admin');
+    }
+    const beforeManage = await roleGrantsManage(tx, target.roleId);
+    const afterManage = await roleGrantsManage(tx, roleId);
+    if (beforeManage && !afterManage && (await activeManagers(tx)) <= 1) {
+      throw new ForbiddenError('Cannot remove the last user.manage holder');
+    }
+
     await tx
       .update(users)
       .set({ roleId, updatedAt: new Date() })
@@ -313,6 +393,9 @@ export async function setUserBranches(
   actorId: string,
 ): Promise<void> {
   const actor = await authorizeActor(actorId);
+  if (userId === actor.id) {
+    throw new ForbiddenError('You cannot change your own branch assignments');
+  }
   const { branchIds: previous } = await loadTarget(userId, actor);
   const next = [...new Set(setUserBranchesSchema.parse(branchIds))];
   for (const branchId of next) {
@@ -352,7 +435,21 @@ export async function setRolePermissions(
 ): Promise<void> {
   const actor = await authorizeActor(actorId);
   const keys = [...new Set(setRolePermissionsSchema.parse(permissionKeys))] as Permission[];
-  await assertRoleExists(roleId);
+  const [targetRole] = await db
+    .select({ name: roles.name })
+    .from(roles)
+    .where(eq(roles.id, roleId))
+    .limit(1);
+  if (!targetRole) {
+    throw new Error(`Role not found: ${roleId}`);
+  }
+  const actorIsAdmin = cachedRoleName(actor) === 'admin';
+  if (targetRole.name === 'admin' && !actorIsAdmin) {
+    throw new ForbiddenError('Only an admin may change the admin role permissions');
+  }
+  if (roleId === actor.roleId && !actorIsAdmin) {
+    throw new ForbiddenError('You cannot change your own role permissions');
+  }
 
   const previousRows = await db
     .select({ key: permissions.key })
@@ -380,6 +477,12 @@ export async function setRolePermissions(
   const permissionIds = new Map(catalog.map((row) => [row.key, row.id]));
 
   await db.transaction(async (tx) => {
+    const droppingManage =
+      (await roleGrantsManage(tx, roleId)) && !keys.includes(PERMISSIONS.USER_MANAGE);
+    if (droppingManage && (await activeManagers(tx, { roleId })) === 0) {
+      throw new ForbiddenError('Cannot remove the last user.manage holder');
+    }
+
     await tx.delete(rolePermissions).where(eq(rolePermissions.roleId, roleId));
     if (keys.length > 0) {
       await tx

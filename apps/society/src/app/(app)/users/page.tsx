@@ -115,7 +115,8 @@ export default async function UsersPage({ searchParams }: PageProps) {
       <div>
         <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Users</h1>
         <p className="mt-1 text-sm text-slate-600">
-          Staff accounts, roles and branch access. Changes are recorded in the audit log.
+          Staff accounts, roles and branch access. Changes are recorded in the audit log. Your own
+          role and branches cannot be changed here; another administrator must do it.
         </p>
       </div>
 

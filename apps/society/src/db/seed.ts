@@ -1,5 +1,5 @@
 import { and, eq, inArray } from 'drizzle-orm';
-import { hash } from '@node-rs/argon2';
+import { hashPassword, verifyPassword } from '../lib/auth/password';
 import { formatMemberNo } from '../lib/ids';
 import { DEFAULT_ROLE_PERMISSIONS } from '../lib/rbac/permissions';
 import { getDb, type Db } from './client';
@@ -48,8 +48,15 @@ async function seedPermissionMatrix(db: Db): Promise<void> {
   }
 }
 
-/** Idempotent demo seed: society, KA branch, roles, permission matrix and admin user. */
-export async function seed(db: Db = getDb()): Promise<void> {
+/**
+ * Idempotent seed: society, KA branch, roles, permission matrix and first admin.
+ * The production CLI passes an explicitly validated password; tests may use the
+ * development default.
+ */
+export async function seed(
+  db: Db = getDb(),
+  password: string = process.env.SEED_USER_PASSWORD ?? 'ChangeMe123!',
+): Promise<void> {
   let [tenant] = await db.select().from(society).limit(1);
   if (!tenant) {
     [tenant] = await db
@@ -91,7 +98,7 @@ export async function seed(db: Db = getDb()): Promise<void> {
     .where(eq(users.email, 'demo@hasirushanti.in'))
     .limit(1);
   if (!admin) {
-    const passwordHash = await hash(process.env.SEED_USER_PASSWORD ?? 'ChangeMe123!');
+    const passwordHash = await hashPassword(password);
     [admin] = await db
       .insert(users)
       .values({
@@ -138,4 +145,29 @@ export async function seed(db: Db = getDb()): Promise<void> {
       })
       .onConflictDoNothing();
   }
+}
+
+/**
+ * Rotate a seeded account's password. Used by `pnpm db:change-password` after
+ * bootstrap so the go-live checklist can require a society-owned password.
+ */
+export async function changeUserPassword(
+  email: string,
+  password: string,
+  db: Db = getDb(),
+): Promise<void> {
+  const passwordHash = await hashPassword(password);
+  const updated = await db
+    .update(users)
+    .set({ passwordHash, updatedAt: new Date() })
+    .where(eq(users.email, email.trim().toLowerCase()))
+    .returning({ id: users.id });
+  if (updated.length === 0) {
+    throw new Error(`User not found: ${email}`);
+  }
+}
+
+/** Verify a stored password for the bootstrap CLI/tests. */
+export async function passwordMatches(userPasswordHash: string, password: string): Promise<boolean> {
+  return verifyPassword(userPasswordHash, password);
 }

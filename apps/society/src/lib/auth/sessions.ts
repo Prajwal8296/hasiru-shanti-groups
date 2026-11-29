@@ -1,7 +1,9 @@
 import { randomBytes } from 'node:crypto';
-import { and, eq, gt } from 'drizzle-orm';
-import { db } from '../../db/client';
-import { sessions, type Session } from '../../db/schema';
+import { and, eq, gt, isNotNull, isNull } from 'drizzle-orm';
+import { db, type Db } from '../../db/client';
+import { branches, sessions, userBranches, users, type Session } from '../../db/schema';
+import { appendAudit } from '../audit';
+import { verifyPassword } from './password';
 
 export type { Session } from '../../db/schema';
 
@@ -34,4 +36,100 @@ export async function getSession(token: string): Promise<Session | null> {
 /** Delete a session; safe to call for an unknown token. */
 export async function destroySession(token: string): Promise<void> {
   await db.delete(sessions).where(eq(sessions.token, token));
+}
+
+/** Audit rows require a branch; use the user's first branch, then any branch. */
+async function auditBranch(tx: Db, userId: string): Promise<string> {
+  const [link] = await tx
+    .select({ branchId: userBranches.branchId })
+    .from(userBranches)
+    .where(eq(userBranches.userId, userId))
+    .limit(1);
+  if (link) {
+    return link.branchId;
+  }
+  const [branch] = await tx.select({ id: branches.id }).from(branches).limit(1);
+  if (!branch) {
+    throw new Error('A branch must exist before a session can be locked');
+  }
+  return branch.id;
+}
+
+/**
+ * Mark THIS session locked. No new session is created and no other device is
+ * affected; the cookie stays valid but application routes redirect to the lock
+ * screen while `locked_at` is set.
+ */
+export async function lockSession(token: string): Promise<boolean> {
+  const session = await getSession(token);
+  if (!session || session.lockedAt !== null) {
+    return false;
+  }
+
+  const lockedAt = new Date();
+  await db.transaction(async (tx) => {
+    await tx
+      .update(sessions)
+      .set({ lockedAt, lockedBy: session.userId })
+      .where(and(eq(sessions.token, token), isNull(sessions.lockedAt)));
+    await appendAudit(
+      {
+        actorId: session.userId,
+        branchId: await auditBranch(tx, session.userId),
+        action: 'session.lock',
+        entityType: 'session',
+        entityId: session.id,
+        before: { lockedAt: null },
+        after: { lockedAt: lockedAt.toISOString() },
+      },
+      tx,
+    );
+  });
+  return true;
+}
+
+export type UnlockResult = 'unlocked' | 'invalid-password' | 'unavailable';
+
+/**
+ * Verify the CURRENT session user's password and clear the lock on that same
+ * session. A wrong password changes nothing: no new session, no cleared flag,
+ * no audit row. Never accepts an email from the browser.
+ */
+export async function unlockSession(token: string, password: string): Promise<UnlockResult> {
+  const session = await getSession(token);
+  if (!session || session.lockedAt === null) {
+    return 'unavailable';
+  }
+
+  const [user] = await db
+    .select()
+    .from(users)
+    .where(and(eq(users.id, session.userId), eq(users.isActive, true)))
+    .limit(1);
+  if (!user) {
+    return 'unavailable';
+  }
+  if (!(await verifyPassword(user.passwordHash, password))) {
+    return 'invalid-password';
+  }
+
+  await db.transaction(async (tx) => {
+    await tx
+      .update(sessions)
+      .set({ lockedAt: null, lockedBy: null })
+      .where(and(eq(sessions.token, token), isNotNull(sessions.lockedAt)));
+    await appendAudit(
+      {
+        actorId: user.id,
+        branchId: await auditBranch(tx, user.id),
+        action: 'session.unlock',
+        entityType: 'session',
+        entityId: session.id,
+        before: { lockedAt: session.lockedAt!.toISOString() },
+        after: { lockedAt: null },
+      },
+      tx,
+    );
+  });
+  return 'unlocked';
 }

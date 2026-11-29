@@ -11,7 +11,7 @@ describe('society app bootstrap', () => {
     expect(manifest.name).toBe('@hasiru/society');
     expect(manifest.private).toBe(true);
     expect(manifest.type).toBe('module');
-    for (const script of ['dev', 'build', 'test', 'test:e2e']) {
+    for (const script of ['dev', 'build', 'test', 'test:e2e', 'db:migrate', 'db:seed', 'db:change-password']) {
       expect(manifest.scripts[script], `${script} script`).toBeTypeOf('string');
     }
   });

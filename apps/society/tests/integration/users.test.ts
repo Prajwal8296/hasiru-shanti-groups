@@ -14,13 +14,13 @@ import {
   type User,
 } from '../../src/db';
 import { verifyPassword } from '../../src/lib/auth/password';
+import { seed } from '../../src/db/seed';
 import {
   assertBranchAccess,
   cachedBranches,
   ForbiddenError,
   hasPermission,
   invalidatePermissionCache,
-  refreshAccess,
 } from '../../src/lib/rbac/guards';
 import { PERMISSIONS } from '../../src/lib/rbac/permissions';
 import {
@@ -259,39 +259,29 @@ describe('assignRole', () => {
     expect(logs[0]!.after).toMatchObject({ roleId: managerRole });
   });
 
-  it('primes the new role after a self role change and drops the old role grants', async () => {
+  it('forbids self role changes even for an admin', async () => {
     const adminRole = await createRole('admin', [
       PERMISSIONS.USER_MANAGE,
       PERMISSIONS.MEMBER_CREATE,
     ]);
     const viewerRole = await createRole('viewer', [PERMISSIONS.MEMBER_VIEW]);
     const actorId = await createActor(adminRole, [karnataka]);
-    const retained = await loadUser(actorId);
-    await refreshAccess(retained);
-    expect(hasPermission(retained, PERMISSIONS.MEMBER_CREATE)).toBe(true);
-    expect(hasPermission(retained, PERMISSIONS.MEMBER_VIEW)).toBe(false);
 
-    await assignRole(actorId, viewerRole, actorId);
+    await expect(assignRole(actorId, viewerRole, actorId)).rejects.toBeInstanceOf(ForbiddenError);
 
-    // The retained object still carries the old roleId, which is no longer
-    // held by any active user and therefore must no longer be warm.
-    expect(hasPermission(retained, PERMISSIONS.MEMBER_CREATE)).toBe(false);
-    expect(hasPermission(retained, PERMISSIONS.USER_MANAGE)).toBe(false);
-    // The new role must be primed for a freshly loaded row in the same request.
-    const updated = await loadUser(actorId);
-    expect(updated.roleId).toBe(viewerRole);
-    expect(hasPermission(updated, PERMISSIONS.MEMBER_VIEW)).toBe(true);
-    expect(hasPermission(updated, PERMISSIONS.MEMBER_CREATE)).toBe(false);
+    expect((await loadUser(actorId)).roleId).toBe(adminRole);
+    expect(await db.select().from(auditLogs)).toHaveLength(0);
   });
 
   it('rejects a target outside the actor branches and an unknown role', async () => {
     const managerRole = await createRole('manager', [PERMISSIONS.USER_MANAGE]);
     const actorId = await createActor(managerRole, [karnataka]);
     const targetId = await createActor(managerRole, [maharashtra]);
+    const kaTargetId = await createActor(await createRole('viewer', []), [karnataka]);
 
     await expect(assignRole(targetId, managerRole, actorId)).rejects.toBeInstanceOf(ForbiddenError);
-    await expect(assignRole(actorId, randomUUID(), actorId)).rejects.toThrow(/role/i);
-    expect((await loadUser(actorId)).roleId).toBe(managerRole);
+    await expect(assignRole(kaTargetId, randomUUID(), actorId)).rejects.toThrow(/role/i);
+    expect((await loadUser(kaTargetId)).roleId).not.toBe(randomUUID());
     expect(await db.select().from(auditLogs)).toHaveLength(0);
   });
 });
@@ -397,5 +387,99 @@ describe('setRolePermissions', () => {
     await expect(setRolePermissions(viewerRole, [PERMISSIONS.MEMBER_VIEW], guestId)).rejects
       .toBeInstanceOf(ForbiddenError);
     expect(await db.select().from(auditLogs)).toHaveLength(0);
+  });
+});
+
+describe('least-privilege guards on user administration', () => {
+  it('forbids changing your own branch assignments', async () => {
+    const adminRole = await createRole('admin', [PERMISSIONS.USER_MANAGE]);
+    const actorId = await createActor(adminRole, [karnataka, maharashtra]);
+
+    await expect(setUserBranches(actorId, [karnataka], actorId)).rejects.toBeInstanceOf(
+      ForbiddenError,
+    );
+    expect(await branchLinks(actorId)).toEqual([karnataka, maharashtra].sort());
+    expect(await db.select().from(auditLogs)).toHaveLength(0);
+  });
+
+  it('will not demote the last admin', async () => {
+    const adminRole = await createRole('admin', [PERMISSIONS.USER_MANAGE]);
+    const managerRole = await createRole('manager', [PERMISSIONS.USER_MANAGE]);
+    const viewerRole = await createRole('viewer', [PERMISSIONS.MEMBER_VIEW]);
+    const lastAdmin = await createActor(adminRole, [karnataka]);
+    const manager = await createActor(managerRole, [karnataka]);
+
+    await expect(assignRole(lastAdmin, viewerRole, manager)).rejects.toBeInstanceOf(
+      ForbiddenError,
+    );
+    expect((await loadUser(lastAdmin)).roleId).toBe(adminRole);
+    expect(await db.select().from(auditLogs)).toHaveLength(0);
+  });
+
+  it('protects the admin matrix from a user.manage holder who is not an admin', async () => {
+    const adminRole = await createRole('admin', [PERMISSIONS.USER_MANAGE]);
+    const managerRole = await createRole('manager', [PERMISSIONS.USER_MANAGE]);
+    const adminId = await createActor(adminRole, [karnataka]);
+    const managerId = await createActor(managerRole, [karnataka]);
+
+    await expect(
+      setRolePermissions(
+        adminRole,
+        [PERMISSIONS.USER_MANAGE, PERMISSIONS.LEDGER_POST],
+        managerId,
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+    // A real admin may still manage the admin matrix.
+    await expect(
+      setRolePermissions(adminRole, [PERMISSIONS.USER_MANAGE, PERMISSIONS.MEMBER_VIEW], adminId),
+    ).resolves.toBeUndefined();
+  });
+
+  it('forbids editing your own role matrix when you are not an admin', async () => {
+    const managerRole = await createRole('manager', [PERMISSIONS.USER_MANAGE]);
+    const managerId = await createActor(managerRole, [karnataka]);
+
+    await expect(
+      setRolePermissions(
+        managerRole,
+        [PERMISSIONS.USER_MANAGE, PERMISSIONS.MEMBER_CREATE],
+        managerId,
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+  });
+
+  it('removes no last user.manage holder even when an admin edits the matrix', async () => {
+    const adminRole = await createRole('admin', [PERMISSIONS.USER_MANAGE]);
+    const adminId = await createActor(adminRole, [karnataka]);
+
+    await expect(
+      setRolePermissions(adminRole, [PERMISSIONS.MEMBER_VIEW], adminId),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+    const grants = await db
+      .select({ key: permissions.key })
+      .from(rolePermissions)
+      .innerJoin(permissions, eq(permissions.id, rolePermissions.permissionId))
+      .where(eq(rolePermissions.roleId, adminRole));
+    expect(grants.map((row) => row.key)).toEqual([PERMISSIONS.USER_MANAGE]);
+  });
+
+  it('still lets the seeded admin create and reassign other users', async () => {
+    await seed(db, 'SeedSecret123!');
+    const [seededAdmin] = await db.select().from(users);
+    const [seededBranch] = await db.select().from(branches).where(eq(branches.code, 'KA'));
+    const [viewerRole] = await db.select().from(roles).where(eq(roles.name, 'viewer'));
+    const [managerRole] = await db.select().from(roles).where(eq(roles.name, 'manager'));
+
+    const created = await createUser(
+      {
+        email: 'seeded-admin-created@example.test',
+        password: 'Passw0rd!',
+        roleId: viewerRole!.id,
+        branchIds: [seededBranch!.id],
+      },
+      seededAdmin!.id,
+    );
+    await expect(assignRole(created.id, managerRole!.id, seededAdmin!.id)).resolves.toBeUndefined();
+    expect((await loadUser(created.id)).roleId).toBe(managerRole!.id);
   });
 });

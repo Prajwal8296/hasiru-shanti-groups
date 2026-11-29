@@ -18,6 +18,7 @@ import {
   scopedBranches,
 } from '../rbac/guards';
 import { PERMISSIONS, type Permission } from '../rbac/permissions';
+import { assertRulesVerifiedInTx } from '../rules/gate';
 import {
   ledgerAccountSchema,
   postEntriesSchema,
@@ -226,6 +227,9 @@ export async function postEntries(
   assertBranchAccess(actor, data.branchId);
 
   return db.transaction(async (tx) => {
+    // No writes happen before the branch-aware go-live gate passes.
+    await assertRulesVerifiedInTx(tx, data.branchId);
+
     let debits = 0n;
     let credits = 0n;
     for (const entry of data.entries) {
@@ -344,6 +348,10 @@ export async function reverseVoucher(
   }
 
   return db.transaction(async (tx) => {
+    // A reversal changes balances too: it must pass the same live gate as a
+    // posting, inside the transaction and before any write.
+    await assertRulesVerifiedInTx(tx, original.branchId);
+
     // Re-check inside the transaction so two concurrent reversals cannot both
     // append entries for the same original voucher.
     const [raced] = await tx

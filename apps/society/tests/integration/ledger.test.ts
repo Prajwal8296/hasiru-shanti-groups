@@ -11,6 +11,7 @@ import {
   permissions,
   rolePermissions,
   roles,
+  ruleConfigs,
   society,
   userBranches,
   users,
@@ -31,6 +32,11 @@ import {
 } from '../../src/lib/ledger/service';
 import { ForbiddenError, invalidatePermissionCache } from '../../src/lib/rbac/guards';
 import { PERMISSIONS } from '../../src/lib/rbac/permissions';
+import {
+  RulesNotVerifiedError,
+  saveRules,
+  verifyRules,
+} from '../../src/lib/rules/gate';
 import { createTestDb } from '../helpers/db';
 
 let closeDb: () => Promise<void>;
@@ -125,6 +131,15 @@ beforeEach(async () => {
   posterId = await createActor(await createRole('accountant', [VIEW, POST, REVERSE]), [karnataka]);
   viewerId = await createActor(await createRole('viewer', [VIEW]), [karnataka]);
   outsiderId = await createActor(await createRole('manager', [VIEW, POST, REVERSE]), [maharashtra]);
+
+  // A verified config is part of the normal fixture: the dedicated gate suite
+  // below clears it to prove that posting is refused without one. Inserted
+  // directly so it does not pollute the audit-row counts of posting tests.
+  await db.insert(ruleConfigs).values({
+    branchId: karnataka,
+    verifiedAt: new Date(),
+    verifiedBy: posterId,
+  });
 });
 
 afterEach(async () => {
@@ -388,6 +403,94 @@ describe('balanced posting', () => {
       voucherId: expect.any(String),
     });
     await expect(postEntries(input, posterId)).rejects.toBeInstanceOf(DuplicateVoucherNoError);
+    expect(await db.select().from(vouchers)).toHaveLength(1);
+    expect(await db.select().from(ledgerEntries)).toHaveLength(2);
+  });
+});
+
+describe('go-live gate on balance changes', () => {
+  const CONFIGURE = PERMISSIONS.RULES_CONFIGURE;
+  const VERIFY = PERMISSIONS.RULES_VERIFY;
+
+  function balancedInput(branchId: string, debitId: string, creditId: string) {
+    return {
+      branchId,
+      memo: 'Gate test',
+      actorId: randomUUID(),
+      entries: [
+        { accountId: debitId, direction: 'debit' as const, paise: 100n },
+        { accountId: creditId, direction: 'credit' as const, paise: 100n },
+      ],
+    };
+  }
+
+  async function ruleActor(): Promise<string> {
+    return createActor(await createRole('rule-admin', [CONFIGURE, VERIFY]), [karnataka]);
+  }
+
+  it('refuses to post on a fresh/unverified database and writes zero rows', async () => {
+    await db.delete(ruleConfigs);
+    const cash = await insertAccount(karnataka, 'CASH');
+    const capital = await insertAccount(karnataka, 'CAPITAL', 'Share capital', 'equity');
+
+    await expect(postEntries(balancedInput(karnataka, cash.id, capital.id), posterId)).rejects
+      .toBeInstanceOf(RulesNotVerifiedError);
+    expect(await db.select().from(vouchers)).toEqual([]);
+    expect(await db.select().from(ledgerEntries)).toEqual([]);
+    expect(await db.select().from(auditLogs)).toEqual([]);
+  });
+
+  it('verifying unlocks posting; a later save relocks it', async () => {
+    await db.delete(ruleConfigs);
+    const actorId = await ruleActor();
+    const cash = await insertAccount(karnataka, 'CASH');
+    const capital = await insertAccount(karnataka, 'CAPITAL', 'Share capital', 'equity');
+    await saveRules({ branchId: karnataka, savingsRateBps: 600 }, actorId);
+
+    await expect(postEntries(balancedInput(karnataka, cash.id, capital.id), posterId)).rejects
+      .toBeInstanceOf(RulesNotVerifiedError);
+    await verifyRules(actorId);
+    await expect(
+      postEntries(balancedInput(karnataka, cash.id, capital.id), posterId),
+    ).resolves.toMatchObject({ voucherId: expect.any(String) });
+    expect(await db.select().from(vouchers)).toHaveLength(1);
+
+    await saveRules({ branchId: karnataka, savingsRateBps: 700 }, actorId);
+    await expect(postEntries(balancedInput(karnataka, cash.id, capital.id), posterId)).rejects
+      .toBeInstanceOf(RulesNotVerifiedError);
+    expect(await db.select().from(vouchers)).toHaveLength(1);
+    expect(await db.select().from(ledgerEntries)).toHaveLength(2);
+  });
+
+  it('does not let another branch\'s verified rules unlock this branch', async () => {
+    await db.delete(ruleConfigs);
+    await db.insert(ruleConfigs).values({
+      branchId: maharashtra,
+      verifiedAt: new Date(),
+      verifiedBy: posterId,
+    });
+    const kaCash = await insertAccount(karnataka, 'CASH');
+    const kaCapital = await insertAccount(karnataka, 'CAPITAL', 'Share capital', 'equity');
+    const mhCash = await insertAccount(maharashtra, 'MH-CASH');
+    const mhCapital = await insertAccount(maharashtra, 'MH-CAPITAL', 'Share capital', 'equity');
+
+    await expect(postEntries(balancedInput(karnataka, kaCash.id, kaCapital.id), posterId))
+      .rejects.toBeInstanceOf(RulesNotVerifiedError);
+    expect(await db.select().from(vouchers)).toEqual([]);
+    await expect(
+      postEntries(balancedInput(maharashtra, mhCash.id, mhCapital.id), outsiderId),
+    ).resolves.toMatchObject({ voucherId: expect.any(String) });
+  });
+
+  it('blocks reversals once a previously verified config is saved again', async () => {
+    const cash = await insertAccount(karnataka, 'CASH');
+    const capital = await insertAccount(karnataka, 'CAPITAL', 'Share capital', 'equity');
+    const { voucherId } = await postEntries(balancedInput(karnataka, cash.id, capital.id), posterId);
+    await db.update(ruleConfigs).set({ verifiedAt: null });
+
+    await expect(reverseVoucher(voucherId, 'Now blocked', posterId)).rejects.toBeInstanceOf(
+      RulesNotVerifiedError,
+    );
     expect(await db.select().from(vouchers)).toHaveLength(1);
     expect(await db.select().from(ledgerEntries)).toHaveLength(2);
   });

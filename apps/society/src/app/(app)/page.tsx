@@ -3,38 +3,31 @@ import { Card, CardDescription, CardTitle } from '../../components/ui/card';
 import { requireUser } from '../../lib/auth/require-user';
 import { listBranches } from '../../lib/branches/service';
 import { listMembers } from '../../lib/members/service';
-import { hasPermission, PERMISSIONS } from '../../lib/rbac/guards';
-import { assertRulesVerified, RulesNotVerifiedError } from '../../lib/rules/gate';
+import { hasPermission, PERMISSIONS, scopedBranches } from '../../lib/rbac/guards';
+import { getRules } from '../../lib/rules/gate';
 
 export const metadata: Metadata = { title: 'Dashboard' };
-
-/** Read the live gate rather than caching a flag: a later save closes it again. */
-async function rulesVerified(): Promise<boolean> {
-  try {
-    await assertRulesVerified();
-    return true;
-  } catch (error) {
-    if (error instanceof RulesNotVerifiedError) {
-      return false;
-    }
-    throw error;
-  }
-}
 
 export default async function HomePage() {
   const user = await requireUser();
 
   // The services re-authorize and apply branch scope on every call. A user
   // without a read grant sees no number instead of breaking the whole page.
-  const [memberCount, branchCount, verified] = await Promise.all([
+  const [memberCount, branchCount, rules] = await Promise.all([
     hasPermission(user, PERMISSIONS.MEMBER_VIEW)
       ? listMembers({ page: 1 }, user.id).then(({ total }) => total)
       : Promise.resolve(null),
     hasPermission(user, PERMISSIONS.BRANCH_VIEW)
       ? listBranches(user.id).then((branches) => branches.length)
       : Promise.resolve(null),
-    rulesVerified(),
+    getRules(),
   ]);
+  // The enforced gate is branch-aware: only the branch whose rules were
+  // verified may post. Show that, not a global "money moves anywhere" flag.
+  const scope = scopedBranches(user);
+  const verified =
+    rules?.verifiedAt != null &&
+    (scope.includes('*') || scope.includes(rules.branchId));
 
   return (
     <div className="space-y-6">
@@ -70,7 +63,7 @@ export default async function HomePage() {
         <CardTitle>{verified ? 'Rules verified' : 'Rules not verified'}</CardTitle>
         <CardDescription>
           {verified
-            ? 'Money movement is enabled for the current configuration.'
+            ? 'Money movement is enabled only for the branch whose rules were verified. Saving rules disables it again.'
             : 'Money movement stays disabled until the financial rules are configured and verified.'}
         </CardDescription>
       </Card>

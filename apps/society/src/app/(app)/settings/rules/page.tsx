@@ -134,7 +134,7 @@ export default async function RulesPage({ searchParams }: PageProps) {
         }`}
       >
         {verified
-          ? 'Rules verified. Money movement is enabled for the current configuration.'
+          ? 'Rules verified. Money movement is enabled only for this branch; saving rules disables it again.'
           : 'Money movement is disabled until the financial rules are configured and verified.'}
       </p>
 

@@ -1,4 +1,3 @@
-import Link from 'next/link';
 import type { User } from '../../lib/auth/require-user';
 import { Button } from '../ui/button';
 import { BranchSwitcher } from './branch-switcher';
@@ -18,12 +17,11 @@ export function Topbar({ user, branches = [] }: TopbarProps) {
 
       <div className="flex flex-wrap items-center gap-2 sm:gap-3">
         <BranchSwitcher branches={branches} />
-        <Link
-          href="/lockscreen"
-          className="rounded-md px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100"
-        >
-          Lock screen
-        </Link>
+        <form action="/api/auth/lock" method="post">
+          <Button type="submit" variant="secondary" size="sm">
+            Lock screen
+          </Button>
+        </form>
         <form action="/api/auth/logout" method="post">
           <Button type="submit" variant="secondary" size="sm">
             Sign out

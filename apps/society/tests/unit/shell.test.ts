@@ -37,12 +37,13 @@ describe('app shell markup', () => {
     }
   });
 
-  it('keeps sign out in a native logout form and exposes a labelled branch switcher', () => {
+  it('locks the session from a native form and keeps sign out in its own form', () => {
     const topbar = render(createElement(Topbar, { user }));
+    expect(topbar).toContain('action="/api/auth/lock"');
     expect(topbar).toContain('action="/api/auth/logout"');
     expect(topbar).toContain('method="post"');
+    expect(topbar).toContain('>Lock screen<');
     expect(topbar).toContain('>Sign out<');
-    expect(topbar).toContain('href="/lockscreen"');
 
     const switcher = render(createElement(BranchSwitcher, { branches: ['*', 'b-1'] }));
     expect(switcher).toContain('for="branch-switcher"');
