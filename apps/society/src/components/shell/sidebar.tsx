@@ -133,6 +133,15 @@ const navigation: NavItem[] = [
     ),
   },
   {
+    name: 'Import members',
+    href: '/settings/import',
+    icon: (
+      <svg {...iconProps}>
+        <path d="M12 3v12M8 11l4 4 4-4M4 17v3h16v-3" />
+      </svg>
+    ),
+  },
+  {
     name: 'Settings',
     href: '/settings/roles',
     icon: (

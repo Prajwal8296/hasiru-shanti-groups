@@ -5,6 +5,7 @@ import {
   groups,
   members,
   users,
+  type Db,
   type User,
 } from '../../db';
 import { appendAudit } from '../audit';
@@ -218,15 +219,27 @@ export async function getMember(
   return member;
 }
 
+export type CreateMemberOptions = {
+  /**
+   * Join a caller's transaction so a multi-row import commits the members,
+   * their audit entries and the batch record atomically.
+   */
+  database?: Db;
+  /** Pre-authorized actor, used when the caller already checked its grants. */
+  actor?: User;
+};
+
 export async function createMember(
   input: CreateMemberInput,
   actorId: string,
+  options: CreateMemberOptions = {},
 ): Promise<Member> {
-  const actor = await authorizeActor(actorId, PERMISSIONS.MEMBER_CREATE);
+  const database = options.database ?? db;
+  const actor = options.actor ?? (await authorizeActor(actorId, PERMISSIONS.MEMBER_CREATE));
   const data = createMemberSchema.parse(input);
   assertBranchAccess(actor, data.branchId);
 
-  return db.transaction(async (tx) => {
+  return database.transaction(async (tx) => {
     const branch = await assertBranchExists(tx, data.branchId);
     if (data.groupId) {
       await assertGroupInBranch(tx, data.groupId, data.branchId);
