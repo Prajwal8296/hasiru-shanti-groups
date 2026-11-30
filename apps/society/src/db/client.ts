@@ -30,6 +30,10 @@ export function getDb(): Db {
   if (instance) {
     return instance;
   }
+  const shared = (globalThis as unknown as { __societyDevDb?: Db }).__societyDevDb;
+  if (shared) {
+    return shared;
+  }
   const url = process.env.DATABASE_URL;
   if (!url) {
     throw new Error('DATABASE_URL is required to connect to the database');
