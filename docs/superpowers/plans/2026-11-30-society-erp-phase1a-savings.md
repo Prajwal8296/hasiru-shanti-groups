@@ -67,7 +67,7 @@ apps/society/
 - Produces: `PERMISSIONS.SAVINGS_VIEW = 'savings.view'`, `SAVINGS_OPEN = 'savings.open'`, `SAVINGS_TRANSACT = 'savings.transact'`, `SAVINGS_REVERSE = 'savings.reverse'`; seeded grants: admin all, manager/accountant view+open+transact, collector view+transact, viewer view.
 
 - [ ] **Step 1: Write failing tests** asserting the four keys exist and each seeded role has exactly the grants above; run to RED.
-- [ ] **Step 2: Add the keys to the `PERMISSIONS` catalog and `DEFAULT_ROLE_PERMISSIONS`, and extend `seedPermissionMatrix`** so a fresh DB is fully configured; keep the admin-matrix protection intact.
+- [ ] **Step 2: Add the keys to the `PERMISSIONS` catalog and `DEFAULT_ROLE_PERMISSIONS`, and extend `seedPermissionMatrix`** so a fresh DB is fully configured; keep the admin-matrix protection intact. Also seed, for every seeded branch, two ledger accounts with exact codes `CASH` (asset) and `SAVINGS_LIABILITY` (liability); Task 6 resolves them by `(branchId, code)`.
 - [ ] **Step 3: Run focused RBAC and schema tests — GREEN; run full `pnpm test`.**
 - [ ] **Step 4: Commit** `feat: add savings permissions and seeded grants`.
 
@@ -129,7 +129,7 @@ apps/society/
 - Test: `apps/society/tests/integration/ledger.test.ts`
 
 **Interfaces:**
-- Produces: `postEntriesInTx(tx: Db, input:{branchId:string; memo:string; actorId:string; entries:Array<{accountId:string; direction:'debit'|'credit'; paise:bigint}>}): Promise<{voucherId:string}>`. `postEntries` must delegate to it so behavior stays identical. The gate check stays with the caller (Task 6).
+- Produces: `postEntriesInTx(tx: Db, input:{branchId:string; memo:string; actorId:string; entries:Array<{accountId:string; direction:'debit'|'credit'; paise:bigint}>}): Promise<{voucherId:string}>` and `reverseVoucherInTx(tx: Db, voucherId:string, reason:string, actorId:string): Promise<{voucherId:string}>`. `postEntries` and `reverseVoucher` must delegate to them so behavior stays identical. The gate check stays with the caller (Tasks 6 and 7).
 
 - [ ] **Step 1: Write failing tests**: two calls inside one outer transaction both commit; an error in the outer transaction rolls back both vouchers and their audit rows; unbalanced input throws with no rows.
 - [ ] **Step 2: Extract the existing body into `postEntriesInTx` and have `postEntries` wrap it in `db.transaction`.**
@@ -161,7 +161,7 @@ apps/society/
 - Test: `apps/society/tests/integration/savings.test.ts`
 
 **Interfaces:**
-- Produces: `listTransactions(accountId:string, actorId:string): Promise<SavingTransaction[]>`; `reverseSavingTransaction(transactionId:string, reason:string, actorId:string): Promise<{transactionId:string}>` (uses `reverseVoucher`, appends a reversal row, restores balance, never mutates the original). Detail page shows balance, transaction table and deposit/withdraw forms.
+- Produces: `listTransactions(accountId:string, actorId:string): Promise<SavingTransaction[]>`; `reverseSavingTransaction(transactionId:string, reason:string, actorId:string): Promise<{transactionId:string}>`. It must use the Task 5 `reverseVoucherInTx` inside one outer transaction that also appends the reversal row and restores `balancePaise`; original rows are never mutated. Detail page shows balance, transaction table and deposit/withdraw forms.
 
 - [ ] **Step 1: Write failing tests**: reversal restores balance, creates a reversal voucher, and does not mutate original rows; non-reverser denied; second reversal rejected.
 - [ ] **Step 2: Implement services and the detail page**; add the e2e spec with an explicit `DATABASE_URL` skip guard.
