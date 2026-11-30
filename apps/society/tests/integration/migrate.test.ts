@@ -24,6 +24,15 @@ import {
 } from '../../src/db/migrate';
 import { createTestDb } from '../helpers/db';
 
+const orderedMigrations = [
+  '0000_foundation.sql',
+  '0001_append_only.sql',
+  '0002_audit_immutable.sql',
+  '0003_ledger_constraints.sql',
+  '0004_session_lock.sql',
+  '0005_savings.sql',
+];
+
 mocks.connect.mockImplementation(async () => mocks);
 
 function pgliteDriver(client: PGlite): MigrationDriver {
@@ -74,13 +83,7 @@ describe('foundation migration runner', () => {
   });
 
   it('keeps ordered migrations in separate files without duplicating triggers', () => {
-    expect(migrationFiles()).toEqual([
-      '0000_foundation.sql',
-      '0001_append_only.sql',
-      '0002_audit_immutable.sql',
-      '0003_ledger_constraints.sql',
-      '0004_session_lock.sql',
-    ]);
+    expect(migrationFiles()).toEqual(orderedMigrations);
     expect(foundationMigrationSql()).not.toContain('reject_append_only_mutation');
     const next = migrationSql('0001_append_only.sql');
     expect(next).toContain('reject_append_only_mutation');
@@ -102,21 +105,9 @@ describe('foundation migration runner', () => {
   it('applies every pending file in order on a fresh database and records the ledger', async () => {
     const client = new PGlite();
     try {
-      expect(await applyMigrations(pgliteDriver(client))).toEqual([
-        '0000_foundation.sql',
-        '0001_append_only.sql',
-        '0002_audit_immutable.sql',
-        '0003_ledger_constraints.sql',
-        '0004_session_lock.sql',
-      ]);
+      expect(await applyMigrations(pgliteDriver(client))).toEqual(orderedMigrations);
       const state = await migrationState(client);
-      expect(state.names).toEqual([
-        '0000_foundation.sql',
-        '0001_append_only.sql',
-        '0002_audit_immutable.sql',
-        '0003_ledger_constraints.sql',
-        '0004_session_lock.sql',
-      ]);
+      expect(state.names).toEqual(orderedMigrations);
       expect(state.indexNames).toContain('share_certificates_certificate_no_unique');
       expect(state.indexNames).toContain('vouchers_voucher_no_unique');
       expect(state.indexNames).toContain('vouchers_reversal_of_unique');
@@ -143,13 +134,7 @@ describe('foundation migration runner', () => {
       const driver = pgliteDriver(client);
       await applyMigrations(driver);
       expect(await applyMigrations(driver)).toEqual([]);
-      expect((await migrationState(client)).names).toEqual([
-        '0000_foundation.sql',
-        '0001_append_only.sql',
-        '0002_audit_immutable.sql',
-        '0003_ledger_constraints.sql',
-        '0004_session_lock.sql',
-      ]);
+      expect((await migrationState(client)).names).toEqual(orderedMigrations);
     } finally {
       await client.close();
     }
@@ -159,20 +144,9 @@ describe('foundation migration runner', () => {
     const client = new PGlite();
     try {
       await applyFoundationMigration((text) => client.exec(text));
-      expect(await applyMigrations(pgliteDriver(client))).toEqual([
-        '0001_append_only.sql',
-        '0002_audit_immutable.sql',
-        '0003_ledger_constraints.sql',
-        '0004_session_lock.sql',
-      ]);
+      expect(await applyMigrations(pgliteDriver(client))).toEqual(orderedMigrations.slice(1));
       const state = await migrationState(client);
-      expect(state.names).toEqual([
-        '0000_foundation.sql',
-        '0001_append_only.sql',
-        '0002_audit_immutable.sql',
-        '0003_ledger_constraints.sql',
-        '0004_session_lock.sql',
-      ]);
+      expect(state.names).toEqual(orderedMigrations);
       expect(state.triggers).toEqual([
         'audit_logs_append_only',
         'ledger_entries_append_only',
@@ -201,20 +175,9 @@ describe('foundation migration runner', () => {
           ON share_transfers FOR EACH STATEMENT
           EXECUTE FUNCTION reject_append_only_mutation();
       `);
-      expect(await applyMigrations(pgliteDriver(client))).toEqual([
-        '0001_append_only.sql',
-        '0002_audit_immutable.sql',
-        '0003_ledger_constraints.sql',
-        '0004_session_lock.sql',
-      ]);
+      expect(await applyMigrations(pgliteDriver(client))).toEqual(orderedMigrations.slice(1));
       const state = await migrationState(client);
-      expect(state.names).toEqual([
-        '0000_foundation.sql',
-        '0001_append_only.sql',
-        '0002_audit_immutable.sql',
-        '0003_ledger_constraints.sql',
-        '0004_session_lock.sql',
-      ]);
+      expect(state.names).toEqual(orderedMigrations);
       expect(state.triggers).toEqual([
         'audit_logs_append_only',
         'ledger_entries_append_only',
@@ -241,15 +204,19 @@ describe('foundation migration runner', () => {
       const auditIndex = statements.indexOf(migrationSql('0002_audit_immutable.sql'));
       const ledgerIndex = statements.indexOf(migrationSql('0003_ledger_constraints.sql'));
       const lockIndex = statements.indexOf(migrationSql('0004_session_lock.sql'));
+      const savingsIndex = statements.indexOf(migrationSql('0005_savings.sql'));
       expect(foundationIndex).toBeGreaterThanOrEqual(0);
       expect(nextIndex).toBeGreaterThan(foundationIndex);
       expect(auditIndex).toBeGreaterThan(nextIndex);
       expect(ledgerIndex).toBeGreaterThan(auditIndex);
       expect(lockIndex).toBeGreaterThan(ledgerIndex);
+      expect(savingsIndex).toBeGreaterThan(lockIndex);
       expect(statements.some((text) => text.includes('CREATE TABLE IF NOT EXISTS _migrations'))).toBe(
         true,
       );
-      expect(statements.filter((text) => text.includes('INSERT INTO _migrations'))).toHaveLength(5);
+      expect(statements.filter((text) => text.includes('INSERT INTO _migrations'))).toHaveLength(
+        orderedMigrations.length,
+      );
       expect(mocks.connect).toHaveBeenCalledTimes(1);
       expect(mocks.release).toHaveBeenCalledTimes(1);
       expect(mocks.end).toHaveBeenCalledTimes(1);
@@ -292,13 +259,7 @@ describe('ordered migration DDL', () => {
     const { db, close } = await createTestDb();
     try {
       const rows = await db.execute(sql`SELECT name FROM _migrations ORDER BY name`);
-      expect(rows.rows.map((row: { name: string }) => row.name)).toEqual([
-        '0000_foundation.sql',
-        '0001_append_only.sql',
-        '0002_audit_immutable.sql',
-        '0003_ledger_constraints.sql',
-        '0004_session_lock.sql',
-      ]);
+      expect(rows.rows.map((row: { name: string }) => row.name)).toEqual(orderedMigrations);
     } finally {
       await close();
     }

@@ -7,6 +7,7 @@ import {
   appendAudit,
   decryptPiiWithAudit,
 } from '../../src/lib/audit';
+import * as schema from '../../src/db/schema';
 import {
   auditLogs,
   branches,
@@ -18,6 +19,7 @@ import {
   roles,
   society,
   users,
+  vouchers,
 } from '../../src/db/schema';
 import { seed } from '../../src/db/seed';
 import { db as defaultDb, getDb } from '../../src/db/client';
@@ -452,6 +454,228 @@ describe('foundation schema migration', () => {
             .sort(),
         ).toEqual(['CASH', 'SAVINGS_LIABILITY']);
       }
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe('savings schema migration', () => {
+  it('creates the savings tables with integer rates and bigint paise', async () => {
+    const { db, close } = await createTestDb();
+    try {
+      const result = await db.execute(sql`
+        SELECT table_name, column_name, data_type, udt_name
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name IN ('saving_schemes', 'saving_accounts', 'saving_transactions')
+      `);
+      const actual = new Map<string, { type: string; udt: string }>();
+      for (const row of result.rows as Array<{
+        table_name: string;
+        column_name: string;
+        data_type: string;
+        udt_name: string;
+      }>) {
+        actual.set(`${row.table_name}.${row.column_name}`, {
+          type: row.data_type,
+          udt: row.udt_name,
+        });
+      }
+
+      const expected: Record<string, string> = {
+        'saving_schemes.id': 'uuid',
+        'saving_schemes.society_id': 'uuid',
+        'saving_schemes.branch_id': 'uuid',
+        'saving_schemes.code': 'text',
+        'saving_schemes.name': 'text',
+        'saving_schemes.rate_bps': 'integer',
+        'saving_schemes.is_active': 'boolean',
+        'saving_schemes.created_at': 'timestamp with time zone',
+        'saving_schemes.updated_at': 'timestamp with time zone',
+        'saving_accounts.id': 'uuid',
+        'saving_accounts.branch_id': 'uuid',
+        'saving_accounts.member_id': 'uuid',
+        'saving_accounts.scheme_id': 'uuid',
+        'saving_accounts.account_no': 'text',
+        'saving_accounts.status': 'text',
+        'saving_accounts.balance_paise': 'bigint',
+        'saving_accounts.opened_on': 'date',
+        'saving_accounts.created_at': 'timestamp with time zone',
+        'saving_accounts.updated_at': 'timestamp with time zone',
+        'saving_transactions.id': 'uuid',
+        'saving_transactions.branch_id': 'uuid',
+        'saving_transactions.account_id': 'uuid',
+        'saving_transactions.voucher_id': 'uuid',
+        'saving_transactions.type': 'USER-DEFINED',
+        'saving_transactions.paise': 'bigint',
+        'saving_transactions.actor_id': 'uuid',
+        'saving_transactions.created_at': 'timestamp with time zone',
+      };
+      expect([...actual.keys()].sort()).toEqual(Object.keys(expected).sort());
+      for (const [key, type] of Object.entries(expected)) {
+        expect(actual.get(key)?.type, `${key} should be ${type}`).toBe(type);
+      }
+      expect(actual.get('saving_transactions.type')?.udt).toBe('saving_transaction_type');
+    } finally {
+      await close();
+    }
+  });
+
+  it('enforces savings uniqueness, indexes and foreign keys', async () => {
+    const { db, close } = await createTestDb();
+    try {
+      const indexRows = await db.execute(sql`
+        SELECT indexname, indexdef FROM pg_indexes
+        WHERE schemaname = 'public'
+          AND tablename IN ('saving_schemes', 'saving_accounts', 'saving_transactions')
+      `);
+      const indexes = new Map(
+        (
+          indexRows.rows as Array<{ indexname: string; indexdef: string }>
+        ).map((row) => [row.indexname, row.indexdef]),
+      );
+      expect(indexes.get('saving_schemes_branch_code_unique')).toContain('(branch_id, code)');
+      expect(indexes.get('saving_accounts_branch_account_no_unique')).toContain(
+        '(branch_id, account_no)',
+      );
+      expect(indexes.get('saving_accounts_member_id_branch_id_idx')).toContain(
+        '(member_id, branch_id)',
+      );
+      expect(indexes.get('saving_transactions_account_id_created_at_idx')).toContain(
+        '(account_id, created_at)',
+      );
+      for (const name of [
+        'saving_schemes_branch_code_unique',
+        'saving_accounts_branch_account_no_unique',
+      ]) {
+        expect(indexes.get(name), `${name} should be unique`).toContain('CREATE UNIQUE INDEX');
+      }
+
+      const fkRows = await db.execute(sql`
+        SELECT child.relname AS table_name, parent.relname AS foreign_table_name,
+               a.attname AS column_name
+        FROM pg_constraint c
+        JOIN pg_class child ON c.conrelid = child.oid
+        JOIN pg_class parent ON c.confrelid = parent.oid
+        JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+        WHERE c.contype = 'f'
+          AND child.relnamespace = 'public'::regnamespace
+          AND child.relname IN ('saving_schemes', 'saving_accounts', 'saving_transactions')
+      `);
+      const fks = new Set(
+        (
+          fkRows.rows as Array<{
+            table_name: string;
+            foreign_table_name: string;
+            column_name: string;
+          }>
+        ).map((row) => `${row.table_name}.${row.column_name} -> ${row.foreign_table_name}`),
+      );
+      for (const pair of [
+        'saving_schemes.society_id -> society',
+        'saving_schemes.branch_id -> branches',
+        'saving_accounts.branch_id -> branches',
+        'saving_accounts.member_id -> members',
+        'saving_accounts.scheme_id -> saving_schemes',
+        'saving_transactions.branch_id -> branches',
+        'saving_transactions.account_id -> saving_accounts',
+        'saving_transactions.voucher_id -> vouchers',
+        'saving_transactions.actor_id -> users',
+      ]) {
+        expect(fks.has(pair), `${pair} foreign key should exist`).toBe(true);
+      }
+
+      const [tenant] = await db
+        .insert(society)
+        .values({ name: 'Savings Society' })
+        .returning();
+      const [branch] = await db
+        .insert(branches)
+        .values({ societyId: tenant!.id, code: 'KA', name: 'Karnataka' })
+        .returning();
+      const [role] = await db.insert(roles).values({ name: 'viewer' }).returning();
+      const [actor] = await db
+        .insert(users)
+        .values({
+          email: 'savings-schema@example.test',
+          passwordHash: 'hash',
+          name: 'Actor',
+          roleId: role!.id,
+        })
+        .returning();
+      const [member] = await db
+        .insert(members)
+        .values({
+          branchId: branch!.id,
+          memberNo: formatMemberNo('KA', 1),
+          name: 'Saver',
+          enrollDate: '2026-01-01',
+          mobile: '9876543210',
+        })
+        .returning();
+
+      const scheme = {
+        societyId: tenant!.id,
+        branchId: branch!.id,
+        code: 'REG',
+        name: 'Regular',
+        rateBps: 500,
+      };
+      const [createdScheme] = await db.insert(schema.savingSchemes).values(scheme).returning();
+      await expect(db.insert(schema.savingSchemes).values(scheme)).rejects.toThrow();
+
+      const account = {
+        branchId: branch!.id,
+        memberId: member!.id,
+        schemeId: createdScheme!.id,
+        accountNo: 'KA-000001',
+        openedOn: '2026-01-01',
+      };
+      const [createdAccount] = await db.insert(schema.savingAccounts).values(account).returning();
+      expect(createdAccount!.balancePaise).toBe(0n);
+      await expect(db.insert(schema.savingAccounts).values(account)).rejects.toThrow();
+
+      const [voucher] = await db
+        .insert(vouchers)
+        .values({ branchId: branch!.id, actorId: actor!.id })
+        .returning();
+      const exactPaise = 9007199254740993n;
+      const [createdTransaction] = await db
+        .insert(schema.savingTransactions)
+        .values({
+          branchId: branch!.id,
+          accountId: createdAccount!.id,
+          voucherId: voucher!.id,
+          type: 'deposit',
+          paise: exactPaise,
+          actorId: actor!.id,
+        })
+        .returning();
+      expect(createdTransaction!.paise).toBe(exactPaise);
+      expect(createdTransaction!.type).toBe('deposit');
+
+      const missingId = '00000000-0000-0000-0000-000000000000';
+      await expect(
+        db.insert(schema.savingAccounts).values({
+          ...account,
+          accountNo: 'KA-000002',
+          memberId: missingId,
+        }),
+      ).rejects.toThrow();
+      await expect(
+        db.insert(schema.savingTransactions).values({
+          branchId: branch!.id,
+          accountId: createdAccount!.id,
+          voucherId: missingId,
+          type: 'deposit',
+          paise: 1n,
+        }),
+      ).rejects.toThrow();
+      await expect(db.execute(sql`
+        INSERT INTO saving_transactions (branch_id, account_id, voucher_id, type, paise)
+        VALUES (${branch!.id}, ${createdAccount!.id}, ${voucher!.id}, 'transfer', 1)
+      `)).rejects.toThrow();
     } finally {
       await close();
     }

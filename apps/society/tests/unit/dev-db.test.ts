@@ -26,6 +26,7 @@ describe('embedded development database', () => {
       '0002_audit_immutable.sql',
       '0003_ledger_constraints.sql',
       '0004_session_lock.sql',
+      '0005_savings.sql',
     ]);
   });
 
