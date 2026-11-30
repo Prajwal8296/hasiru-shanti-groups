@@ -301,6 +301,9 @@ export async function listUsers(actorId: string): Promise<UserSummary[]> {
 export async function createUser(input: CreateUserInput, actorId: string): Promise<User> {
   const actor = await authorizeActor(actorId);
   const data = createUserSchema.parse(input);
+  if ((await roleName(db, data.roleId)) === 'admin' && cachedRoleName(actor) !== 'admin') {
+    throw new ForbiddenError('Only an admin may create an admin account');
+  }
   const branchIds = [...new Set(data.branchIds)];
   for (const branchId of branchIds) {
     assertBranchAccess(actor, branchId);

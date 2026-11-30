@@ -108,6 +108,27 @@ afterEach(async () => {
 });
 
 describe('createUser', () => {
+  it('refuses to create an admin account for a non-admin user manager', async () => {
+    const managerRole = await createRole('manager', [PERMISSIONS.USER_MANAGE]);
+    const adminRole = await createRole('admin', [PERMISSIONS.USER_MANAGE]);
+    const actorId = await createActor(managerRole, [karnataka]);
+
+    await expect(
+      createUser(
+        {
+          email: 'backdoor@example.test',
+          password: 'Passw0rd!',
+          roleId: adminRole,
+          branchIds: [karnataka],
+        },
+        actorId,
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+
+    expect(await db.select().from(users)).toHaveLength(1);
+    expect(await db.select().from(auditLogs)).toHaveLength(0);
+  });
+
   it('rejects a branch the actor cannot access and writes nothing', async () => {
     const roleId = await createRole('manager', [PERMISSIONS.USER_MANAGE]);
     const actorId = await createActor(roleId, [karnataka]);
