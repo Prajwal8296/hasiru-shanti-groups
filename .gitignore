@@ -1,10 +1,14 @@
 node_modules/
 dist/
+.next/
 .astro/
 .superpowers/
 .turbo/
 *.log
+*.tsbuildinfo
 apps/site/test-results/
+apps/society/test-results/
+apps/society/playwright-report/
 .DS_Store
 .env
 .env.*

@@ -1,0 +1,393 @@
+import { randomUUID } from 'node:crypto';
+import { hash as argonHash } from '@node-rs/argon2';
+import { eq } from 'drizzle-orm';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const { cookieStore } = vi.hoisted(() => ({
+  cookieStore: new Map<string, string>(),
+}));
+
+vi.mock('next/headers', () => ({
+  cookies: async () => ({
+    get: (name: string) => {
+      const value = cookieStore.get(name);
+      return value === undefined ? undefined : { name, value };
+    },
+  }),
+}));
+
+vi.mock('next/navigation', () => ({
+  redirect: (path: string) => {
+    const error = new Error(`redirect:${path}`) as Error & { digest?: string };
+    error.digest = `NEXT_REDIRECT;${path}`;
+    throw error;
+  },
+}));
+
+import HomePage from '../../src/app/(app)/page';
+import { POST as lock } from '../../src/app/api/auth/lock/route';
+import { POST as login } from '../../src/app/api/auth/login/route';
+import { POST as logout } from '../../src/app/api/auth/logout/route';
+import { POST as unlock } from '../../src/app/api/auth/unlock/route';
+import { auditLogs, db, roles, sessions, users } from '../../src/db';
+import type { Db } from '../../src/db/client';
+import { seed } from '../../src/db/seed';
+import * as passwordModule from '../../src/lib/auth/password';
+import {
+  DUMMY_PASSWORD_HASH,
+  hashPassword,
+  verifyPassword,
+} from '../../src/lib/auth/password';
+import { requireUser } from '../../src/lib/auth/require-user';
+import {
+  createSession,
+  destroySession,
+  getSession,
+  lockSession,
+  SESSION_COOKIE_NAME,
+  SESSION_TTL_SECONDS,
+  unlockSession,
+} from '../../src/lib/auth/sessions';
+import { createTestDb } from '../helpers/db';
+
+let closeDb: () => Promise<void>;
+
+/** The seeded demo admin exists with the password from the environment. */
+const DEMO_EMAIL = 'demo@hasirushanti.in';
+const DEMO_PASSWORD = process.env.SEED_USER_PASSWORD ?? 'ChangeMe123!';
+const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
+
+async function insertUser(overrides: Partial<typeof users.$inferInsert> = {}): Promise<typeof users.$inferSelect> {
+  const [role] = await db
+    .insert(roles)
+    .values({ name: `role-${randomUUID()}` })
+    .returning();
+  const [user] = await db
+    .insert(users)
+    .values({
+      email: 'staff@example.test',
+      passwordHash: await hashPassword('correct-horse-battery-staple'),
+      name: 'Test Staff',
+      roleId: role!.id,
+      ...overrides,
+    })
+    .returning();
+  return user!;
+}
+
+function jsonLoginRequest(body: unknown): Request {
+  return new Request('http://localhost/api/auth/login', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+function formLoginRequest(fields: Record<string, string>): Request {
+  return new Request('http://localhost/api/auth/login', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams(fields),
+  });
+}
+
+async function redirectedTo(action: () => Promise<unknown>): Promise<string | undefined> {
+  try {
+    await action();
+  } catch (error) {
+    return (error as Error & { digest?: string }).digest?.split(';')[1];
+  }
+  return undefined;
+}
+
+beforeEach(async () => {
+  const test = await createTestDb();
+  closeDb = test.close;
+  cookieStore.clear();
+});
+
+afterEach(async () => {
+  await closeDb();
+  cookieStore.clear();
+});
+
+describe('password hashing', () => {
+  it('never stores the password and verifies it with Argon2id', async () => {
+    const password = 'a-strong-passphrase';
+    const hash = await hashPassword(password);
+    expect(hash).not.toBe(password);
+    expect(hash).toMatch(/^\$argon2id\$/);
+    expect(await verifyPassword(hash, password)).toBe(true);
+    expect(await verifyPassword(hash, 'not-the-password')).toBe(false);
+  });
+
+  it('salts each hash and rejects malformed hashes safely', async () => {
+    const first = await hashPassword('same-password');
+    const second = await hashPassword('same-password');
+    expect(first).not.toBe(second);
+    expect(await verifyPassword('not-an-argon2-hash', 'same-password')).toBe(false);
+  });
+
+  it('verifies using the parameters encoded in the stored hash', async () => {
+    // A stronger legacy/upgraded hash must still verify even though the
+    // verifier's current policy parameters are different.
+    const strongerHash = await argonHash('upgraded-password', {
+      memoryCost: 32_768,
+      timeCost: 3,
+      parallelism: 1,
+    });
+    expect(await verifyPassword(strongerHash, 'upgraded-password')).toBe(true);
+    expect(await verifyPassword(strongerHash, 'wrong-password')).toBe(false);
+    expect(await verifyPassword(DUMMY_PASSWORD_HASH, 'hasiru-shanti-dummy-password')).toBe(true);
+  });
+});
+
+describe('database-backed sessions', () => {
+  it('returns a 32+ character token with a 12-hour expiry stored in the database', async () => {
+    const user = await insertUser();
+    const { token, expiresAt } = await createSession(user.id);
+
+    expect(token.length).toBeGreaterThanOrEqual(32);
+    expect(expiresAt.getTime() - Date.now()).toBeGreaterThan(TWELVE_HOURS_MS - 60_000);
+    expect(expiresAt.getTime() - Date.now()).toBeLessThan(TWELVE_HOURS_MS + 60_000);
+
+    const rows = await db.select().from(sessions).where(eq(sessions.token, token));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.userId).toBe(user.id);
+    expect((await getSession(token))?.userId).toBe(user.id);
+  });
+
+  it('ignores expired and unknown tokens and deletes on destroy', async () => {
+    const user = await insertUser({ email: 'second@example.test' });
+    await db.insert(sessions).values({
+      token: 'expired-token',
+      userId: user.id,
+      expiresAt: new Date(Date.now() - 1000),
+    });
+    expect(await getSession('expired-token')).toBeNull();
+    expect(await getSession('unknown-token')).toBeNull();
+
+    const { token } = await createSession(user.id);
+    await destroySession(token);
+    expect(await getSession(token)).toBeNull();
+    expect(await db.select().from(sessions).where(eq(sessions.token, token))).toHaveLength(0);
+  });
+});
+
+describe('requireUser', () => {
+  it('returns the user for a valid session cookie', async () => {
+    const user = await insertUser();
+    const { token } = await createSession(user.id);
+    cookieStore.set(SESSION_COOKIE_NAME, token);
+    expect((await requireUser()).id).toBe(user.id);
+  });
+
+  it('redirects to /login when no cookie is present', async () => {
+    expect(await redirectedTo(() => requireUser())).toBe('/login');
+  });
+
+  it('redirects to /login for invalid sessions and inactive users', async () => {
+    const user = await insertUser({ email: 'inactive@example.test', isActive: false });
+    const { token } = await createSession(user.id);
+    cookieStore.set(SESSION_COOKIE_NAME, token);
+    expect(await redirectedTo(() => requireUser())).toBe('/login');
+
+    await destroySession(token);
+    expect(await redirectedTo(() => requireUser())).toBe('/login');
+  });
+});
+
+describe('POST /api/auth/login', () => {
+  it('authenticates the seeded admin, sets an httpOnly session cookie and redirects to /', async () => {
+    await seed(db);
+    const response = await login(jsonLoginRequest({ email: DEMO_EMAIL, password: DEMO_PASSWORD }));
+    expect(response.status).toBe(303);
+    expect(new URL(response.headers.get('location')!, 'http://localhost').pathname).toBe('/');
+
+    const cookie = response.cookies.get(SESSION_COOKIE_NAME)!;
+    expect(cookie).toBeDefined();
+    expect(cookie.httpOnly).toBe(true);
+    expect(cookie.sameSite).toBe('lax');
+    expect(cookie.path).toBe('/');
+    expect(cookie.maxAge).toBe(SESSION_TTL_SECONDS);
+    expect(cookie.secure).toBe(process.env.NODE_ENV === 'production');
+    expect(await getSession(cookie.value)).not.toBeNull();
+
+    const [admin] = await db.select().from(users).where(eq(users.email, DEMO_EMAIL));
+    expect(admin!.lastLoginAt).not.toBeNull();
+  });
+
+  it('rejects a wrong password without creating a session', async () => {
+    await seed(db);
+    const response = await login(jsonLoginRequest({ email: DEMO_EMAIL, password: 'wrong-password' }));
+    expect(response.status).toBe(401);
+    expect(response.cookies.get(SESSION_COOKIE_NAME)).toBeUndefined();
+    expect(await db.select().from(sessions)).toHaveLength(0);
+  });
+
+  it('runs Argon2 against a fixed dummy hash for unknown and inactive emails', async () => {
+    await seed(db);
+    await insertUser({ email: 'inactive-login@example.test', isActive: false });
+    const verifySpy = vi.spyOn(passwordModule, 'verifyPassword');
+
+    try {
+      const unknown = await login(
+        jsonLoginRequest({ email: 'nobody@example.test', password: 'wrong-password' }),
+      );
+      const inactive = await login(
+        jsonLoginRequest({ email: 'inactive-login@example.test', password: 'wrong-password' }),
+      );
+      const known = await login(
+        jsonLoginRequest({ email: DEMO_EMAIL, password: 'wrong-password' }),
+      );
+
+      expect([unknown.status, inactive.status, known.status]).toEqual([401, 401, 401]);
+      expect(verifySpy).toHaveBeenCalledTimes(3);
+      // No user-enumeration shortcut: every failure performs a verification.
+      expect(verifySpy.mock.calls[0]![0]).toBe(DUMMY_PASSWORD_HASH);
+      expect(verifySpy.mock.calls[1]![0]).toBe(DUMMY_PASSWORD_HASH);
+      expect(verifySpy.mock.calls[2]![0]).not.toBe(DUMMY_PASSWORD_HASH);
+      expect(verifySpy.mock.calls[2]![0]).toMatch(/^\$argon2id\$/);
+      expect(await db.select().from(sessions)).toHaveLength(0);
+    } finally {
+      verifySpy.mockRestore();
+    }
+  });
+
+  it('accepts native form submissions from the login page', async () => {
+    await seed(db);
+    const response = await login(formLoginRequest({ email: DEMO_EMAIL, password: DEMO_PASSWORD }));
+    expect(response.status).toBe(303);
+    expect(new URL(response.headers.get('location')!, 'http://localhost').pathname).toBe('/');
+    expect(response.cookies.get(SESSION_COOKIE_NAME)?.httpOnly).toBe(true);
+  });
+
+  it('redirects a failed form login back to /login with an error', async () => {
+    await seed(db);
+    const response = await login(formLoginRequest({ email: DEMO_EMAIL, password: 'wrong-password' }));
+    expect(response.status).toBe(303);
+    expect(new URL(response.headers.get('location')!, 'http://localhost').pathname).toBe('/login');
+    expect(response.cookies.get(SESSION_COOKIE_NAME)).toBeUndefined();
+  });
+});
+
+describe('POST /api/auth/logout', () => {
+  it('destroys the session and clears the cookie before returning to /login', async () => {
+    const user = await insertUser();
+    const { token } = await createSession(user.id);
+    cookieStore.set(SESSION_COOKIE_NAME, token);
+
+    const response = await logout(new Request('http://localhost/api/auth/logout', { method: 'POST' }));
+    expect(response.status).toBe(303);
+    expect(new URL(response.headers.get('location')!, 'http://localhost').pathname).toBe('/login');
+    expect(response.cookies.get(SESSION_COOKIE_NAME)?.maxAge).toBe(0);
+    expect(await getSession(token)).toBeNull();
+  });
+});
+
+/** Native form and JSON unlock requests, independent of any email field. */
+function unlockRequest(password: string, json = false): Request {
+  const headers = json
+    ? { 'content-type': 'application/json' }
+    : { 'content-type': 'application/x-www-form-urlencoded' };
+  return new Request('http://localhost/api/auth/unlock', {
+    method: 'POST',
+    headers,
+    body: json
+      ? JSON.stringify({ password })
+      : new URLSearchParams({ password }),
+  });
+}
+
+const lockRequest = () => new Request('http://localhost/api/auth/lock', { method: 'POST' });
+
+describe('session lock screen', () => {
+  async function signedInAdmin(): Promise<{ token: string; adminId: string }> {
+    await seed(db);
+    const response = await login(
+      jsonLoginRequest({ email: DEMO_EMAIL, password: DEMO_PASSWORD }),
+    );
+    const token = response.cookies.get(SESSION_COOKIE_NAME)!.value;
+    cookieStore.set(SESSION_COOKIE_NAME, token);
+    const [admin] = await db.select().from(users).where(eq(users.email, DEMO_EMAIL));
+    return { token, adminId: admin!.id };
+  }
+
+  it('locks only the current session, blocks app routes and audits the lock', async () => {
+    const { token, adminId } = await signedInAdmin();
+    const response = await lock(lockRequest());
+
+    expect(response.status).toBe(303);
+    expect(new URL(response.headers.get('location')!, 'http://localhost').pathname).toBe(
+      '/lockscreen',
+    );
+    const session = await getSession(token);
+    expect(session?.lockedAt).toBeInstanceOf(Date);
+    expect(session?.lockedBy).toBe(adminId);
+    expect(await redirectedTo(() => requireUser())).toBe('/lockscreen');
+    // The real dashboard uses requireUser, so a trip to "/" cannot unlock it.
+    expect(await redirectedTo(() => HomePage())).toBe('/lockscreen');
+    expect((await getSession(token))?.lockedAt).not.toBeNull();
+    // The lock screen itself can still identify the user.
+    expect((await requireUser({ allowLocked: true })).id).toBe(adminId);
+
+    const logs = await db.select().from(auditLogs);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatchObject({
+      action: 'session.lock',
+      entityType: 'session',
+      entityId: session!.id,
+      actorId: adminId,
+    });
+  });
+
+  it('rejects a wrong password without unlocking or minting another session', async () => {
+    const { token } = await signedInAdmin();
+    expect(await lockSession(token)).toBe(true);
+    const sessionsBefore = await db.select().from(sessions);
+
+    const form = await unlock(unlockRequest('wrong-password'));
+    expect(form.status).toBe(303);
+    expect(new URL(form.headers.get('location')!, 'http://localhost').pathname).toBe('/lockscreen');
+    expect(form.headers.get('location')).toContain('error=invalid');
+
+    const json = await unlock(unlockRequest('wrong-password', true));
+    expect(json.status).toBe(401);
+    expect((await getSession(token))?.lockedAt).toBeInstanceOf(Date);
+    expect(await redirectedTo(() => requireUser())).toBe('/lockscreen');
+    expect(await db.select().from(sessions)).toEqual(sessionsBefore);
+    expect((await db.select().from(auditLogs)).map((log) => log.action)).toEqual(['session.lock']);
+  });
+
+  it('unlocks the same session with the current user password and audits it', async () => {
+    const { token, adminId } = await signedInAdmin();
+    expect(await lockSession(token)).toBe(true);
+    const sessionsBefore = await db.select().from(sessions);
+
+    const response = await unlock(unlockRequest(DEMO_PASSWORD));
+    expect(response.status).toBe(303);
+    expect(new URL(response.headers.get('location')!, 'http://localhost').pathname).toBe('/');
+
+    expect((await getSession(token))?.lockedAt).toBeNull();
+    expect((await requireUser()).id).toBe(adminId);
+    // No second session was created by the unlock: the same token is still in
+    // the database, just with the lock flag cleared.
+    expect((await db.select().from(sessions)).map((row) => row.token)).toEqual(
+      sessionsBefore.map((row) => row.token),
+    );
+    expect((await db.select().from(auditLogs)).map((log) => log.action)).toEqual([
+      'session.lock',
+      'session.unlock',
+    ]);
+  });
+
+  it('does not unlock when the password belongs to a different user', async () => {
+    const { token } = await signedInAdmin();
+    expect(await lockSession(token)).toBe(true);
+    const other = await insertUser({ email: 'other@example.test' });
+
+    expect(await unlockSession(token, 'correct-horse-battery-staple')).toBe('invalid-password');
+    expect(other.id).toBeTruthy();
+    expect((await getSession(token))?.lockedAt).toBeInstanceOf(Date);
+  });
+});

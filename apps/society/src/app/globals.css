@@ -1,0 +1,47 @@
+@import 'tailwindcss';
+
+/* Brand tokens: white on brand-700 is 7.9:1, white on brand-950 is 16:1. */
+@theme {
+  --color-brand-50: #eef2ff;
+  --color-brand-100: #e0e7ff;
+  --color-brand-200: #c7d2fe;
+  --color-brand-300: #a5b4fc;
+  --color-brand-400: #818cf8;
+  --color-brand-500: #6366f1;
+  --color-brand-600: #4f46e5;
+  --color-brand-700: #4338ca;
+  --color-brand-800: #3730a3;
+  --color-brand-900: #312e81;
+  --color-brand-950: #1e1b4b;
+
+  --font-sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+
+/*
+ * A single, high-contrast keyboard focus indicator for every interactive
+ * element (WCAG 2.2 Focus Appearance). The sidebar switches to a light ring
+ * so it remains visible against the dark navigation surface (11:1).
+ */
+:where(a, button, input, select, textarea, summary, [tabindex]:not([tabindex='-1'])):focus-visible {
+  outline: 3px solid var(--focus-ring, #4338ca);
+  outline-offset: 2px;
+}
+
+[data-shell-sidebar] :focus-visible {
+  --focus-ring: #fcd34d;
+}
+
+body {
+  background-color: var(--color-slate-50);
+  color: var(--color-slate-900);
+  font-family: var(--font-sans);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

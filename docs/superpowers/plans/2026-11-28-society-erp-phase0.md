@@ -6,7 +6,7 @@
 
 **Architecture:** A new `apps/society` Next.js App Router application inside the existing pnpm/Turborepo monorepo. Server components read from PostgreSQL via Drizzle; all mutations run through service functions that enforce permissions, branch scope and audit in one transaction. Financial records are append-only; money is integer paise; no money-moving configuration is enabled until explicitly verified.
 
-**Tech Stack:** Next.js App Router (React 19), TypeScript 5.9+, PostgreSQL 16+, Drizzle ORM, Zod 4.1+, Tailwind CSS 4, Radix primitives, Argon2id (`@node-rs/argon2`), Vitest 3.2+, Playwright 1.56+ (versions already pinned in the workspace are reused).
+**Tech Stack:** Next.js App Router (React 19), TypeScript 5.9+, PostgreSQL 16+ in production, Drizzle ORM, Zod 4.1+, Tailwind CSS 4, Radix primitives, Argon2id (`@node-rs/argon2`), Vitest 3.2+, Playwright 1.56+ (versions already pinned in the workspace are reused). Tests use PGlite (`@electric-sql/pglite`) as an embedded Postgres because no local Postgres server or Docker exists in this environment.
 
 **Spec:** `docs/superpowers/specs/2026-11-28-society-erp-design.md` — read it alongside this plan. Supporting evidence: `docs/superpowers/recon/2026-11-28-hubco-demo-recon.md`, `docs/superpowers/recon/2026-11-28-regulatory-and-domain-research.md`.
 
@@ -16,6 +16,7 @@
 
 - Money is stored and computed as integer `bigint` paise. Floating point is never used for money.
 - Financial and KYC records are append-only: corrections are new entries with a reason, never edits or deletes.
+- KYC identifiers (Aadhaar/GST, PAN) are stored encrypted at rest; decryption is logged.
 - Every mutation writes an audit record with actor, branch, action, before/after and timestamp.
 - Every record is branch-scoped; users see only branches assigned to them.
 - Authorization is enforced server-side in service functions, never only in the UI.
@@ -118,16 +119,16 @@ apps/society/
 ### Task 3: Foundation database schema and migration
 
 **Files:**
-- Create: `apps/society/src/db/client.ts`, `apps/society/src/db/schema/{common,society,users,ledger,rules,audit}.ts`, `apps/society/src/db/migrations/0000_foundation.sql`, `apps/society/src/db/seed.ts`
+- Create: `apps/society/src/db/client.ts`, `apps/society/src/db/schema/{common,society,users,ledger,rules,audit}.ts`, `apps/society/src/db/migrations/0000_foundation.sql`, `apps/society/src/db/seed.ts`, `apps/society/src/lib/audit.ts`, `apps/society/tests/helpers/db.ts`
 - Test: `apps/society/tests/integration/schema.test.ts`
 
 **Interfaces:**
 - Consumes: `formatMemberNo` from Task 2.
-- Produces: `db` (`NodePgDatabase`) from `src/db/client.ts`; tables `society`, `branches`, `users`, `roles`, `permissions`, `rolePermissions`, `userBranches`, `sessions`, `ledgerAccounts`, `vouchers`, `ledgerEntries`, `ruleConfigs`, `ruleVerifications`, `auditLogs`, `members`, `minors`, `shareHoldings`, `shareCertificates`, `shareTransfers`, `form15Records`, `importBatches`. All monetary columns `bigint`; all rate columns `integer` basis points; every scoped table has `branchId`.
+- Produces: `type Db = PgDatabase<typeof schema>` (base Drizzle type satisfied by both the production `pg` driver and PGlite); `getDb(): Db` from `src/db/client.ts`; `createTestDb(): Promise<{db: Db; close: () => Promise<void>}>` from `tests/helpers/db.ts` using PGlite and the same migration; `appendAudit(input: {actorId:string; branchId:string; action:string; entityType:string; entityId:string; before:unknown; after:unknown}, tx?: Db): Promise<void>`; `encryptPii(value: string): string`; `decryptPii(value: string): string`; tables `society`, `branches`, `users`, `roles`, `permissions`, `rolePermissions`, `userBranches`, `sessions`, `ledgerAccounts`, `vouchers`, `ledgerEntries`, `ruleConfigs`, `ruleVerifications`, `auditLogs`, `members`, `minors`, `shareHoldings`, `shareCertificates`, `shareTransfers`, `form15Records`, `importBatches`. All monetary columns `bigint`; all rate columns `integer` basis points; every scoped table has `branchId`.
 
-- [ ] **Step 1: Write a failing integration test** that applies `0000_foundation.sql` to a clean test database and asserts `branches`, `members`, `ledgerEntries`, `auditLogs` exist and `ledgerEntries.paise` is `bigint`.
+- [ ] **Step 1: Write a failing integration test** using `createTestDb()` (PGlite, no external server) that applies `0000_foundation.sql` and asserts `branches`, `members`, `ledgerEntries`, `auditLogs` exist and `ledgerEntries.paise` is `bigint`.
 - [ ] **Step 2: Run it — expected FAIL** (no migration).
-- [ ] **Step 3: Write the Drizzle schemas and migration SQL**, including unique index on `branches.code`, foreign keys, and an index on `members(branchId, memberNo)`; write `seed.ts` inserting one society, one branch `KA`, and roles `admin`, `manager`, `accountant`, `collector`, `viewer`.
+- [ ] **Step 3: Write the Drizzle schemas and migration SQL**, including unique index on `branches.code`, foreign keys, an index on `members(branchId, memberNo)`, and encrypted-at-rest columns for `aadhaarOrGst`/`pan` via `encryptPii`/`decryptPii`; implement `appendAudit`; write `seed.ts` inserting one society, one branch `KA`, the roles `admin`, `manager`, `accountant`, `collector`, `viewer`, and an admin user `demo@hasirushanti.in` with password from `SEED_USER_PASSWORD` (default `ChangeMe123!`).
 - [ ] **Step 4: Run the test — expected PASS.**
 - [ ] **Step 5: Commit** `feat: add foundation database schema and seed`.
 
@@ -143,7 +144,7 @@ apps/society/
 - Consumes: `db`, `users`, `sessions` from Task 3.
 - Produces: `hashPassword(password: string): Promise<string>`; `verifyPassword(hash: string, password: string): Promise<boolean>`; `createSession(userId: string): Promise<{token:string; expiresAt:Date}>`; `getSession(token: string): Promise<Session | null>`; `destroySession(token: string): Promise<void>`; `requireUser(): Promise<User>` (redirects to `/login` when absent).
 
-- [ ] **Step 1: Write failing unit tests** verifying a hash never equals the password, verifies correctly, and a session token of 32+ chars is returned; write an e2e test that logs in with seeded credentials, visits `/`, and logs out back to `/login`.
+- [ ] **Step 1: Write failing unit tests** verifying a hash never equals the password, verifies correctly, and a session token of 32+ chars is returned; write an e2e test that logs in with the seeded admin `demo@hasirushanti.in` / `SEED_USER_PASSWORD`, visits `/`, and logs out back to `/login`. The login page uses native HTML controls with Tailwind classes (the shared UI primitives arrive in Task 6).
 - [ ] **Step 2: Run them — expected FAIL.**
 - [ ] **Step 3: Implement Argon2id hashing, DB-backed sessions with 12-hour expiry, httpOnly/secure cookie, and the two route handlers plus login/lock-screen pages.**
 - [ ] **Step 4: Run unit and e2e tests — expected PASS.**
@@ -159,11 +160,11 @@ apps/society/
 
 **Interfaces:**
 - Consumes: `requireUser` from Task 4, `userBranches`/`permissions` from Task 3.
-- Produces: `PERMISSIONS` catalog (`member.view|create|edit`, `branch.view|manage`, `user.manage`, `ledger.view|post|reverse`, `rules.configure|verify`, `audit.view`, `import.run`); `hasPermission(user: User, permission: Permission): boolean`; `assertPermission(permission: Permission): Promise<User>`; `assertBranchAccess(user: User, branchId: string): void` (throws `ForbiddenError`); `scopedBranches(user: User): string[]` (`["*"]` for admin).
+- Produces: `PERMISSIONS` catalog (`member.view|create|edit`, `branch.view|manage`, `user.manage`, `ledger.view|post|reverse`, `rules.configure|verify`, `audit.view`, `import.run`); `hasPermission(user: User, permission: Permission): boolean`; `assertPermission(permission: Permission): Promise<User>`; `assertBranchAccess(user: User, branchId: string): void` (throws `ForbiddenError`); `scopedBranches(user: User): string[]` (`["*"]` for admin); `invalidatePermissionCache(): void` (called after role or branch assignment changes).
 
 - [ ] **Step 1: Write failing tests**: viewer has `member.view` but not `member.create`; `assertBranchAccess` throws for a branch outside the user's list; admin's `scopedBranches` returns `["*"]`.
 - [ ] **Step 2: Run tests — expected FAIL.**
-- [ ] **Step 3: Implement the catalog and guards**, loading permissions from `rolePermissions` with an in-memory cache invalidated on role change.
+- [ ] **Step 3: Implement the catalog and guards**, loading permissions from `rolePermissions` with an in-memory cache invalidated by `invalidatePermissionCache()` on role or branch-assignment change.
 - [ ] **Step 4: Run tests — expected PASS.**
 - [ ] **Step 5: Commit** `feat: add role and branch access guards`.
 
@@ -194,7 +195,7 @@ apps/society/
 - Test: `apps/society/tests/integration/branches.test.ts`
 
 **Interfaces:**
-- Consumes: `db`, `assertPermission`, `assertBranchAccess`, `appendAudit` (Task 11 interface, implemented in Task 11; tests may stub it until then).
+- Consumes: `db`, `assertPermission`, `assertBranchAccess`, `appendAudit` from Task 3.
 - Produces: `listBranches(actorId: string): Promise<Branch[]>`; `createBranch(input: {code:string; name:string}, actorId: string): Promise<Branch>`; `updateBranch(id: string, input: Partial<BranchInput>, actorId: string): Promise<Branch>`; `listCollectionCenters(actorId: string)`; `listGroups(actorId: string)`.
 
 - [ ] **Step 1: Write failing integration tests**: duplicate branch code rejected; non-admin `createBranch` throws; list result for a branch-scoped user contains only their branch.
@@ -212,12 +213,12 @@ apps/society/
 - Test: `apps/society/tests/integration/users.test.ts`
 
 **Interfaces:**
-- Consumes: `hashPassword`, `PERMISSIONS`, `db`.
+- Consumes: `hashPassword`, `PERMISSIONS`, `db`, `invalidatePermissionCache` from Task 5.
 - Produces: `listUsers(actorId: string): Promise<UserSummary[]>`; `createUser(input: {email:string; password:string; roleId:string; branchIds:string[]}, actorId: string): Promise<User>`; `assignRole(userId: string, roleId: string, actorId: string): Promise<void>`; `setUserBranches(userId: string, branchIds: string[], actorId: string): Promise<void>`.
 
 - [ ] **Step 1: Write failing tests**: creating a user with a branch the actor cannot access throws; role permission changes are visible to `hasPermission` immediately.
 - [ ] **Step 2: Run tests — expected FAIL.**
-- [ ] **Step 3: Implement services and the two pages**, including role/permission matrix editor.
+- [ ] **Step 3: Implement services and the two pages**, including role/permission matrix editor; call `invalidatePermissionCache()` after `assignRole`, `setUserBranches` and permission-matrix changes.
 - [ ] **Step 4: Run tests — expected PASS.**
 - [ ] **Step 5: Commit** `feat: add user and role administration`.
 
@@ -262,16 +263,17 @@ apps/society/
 ### Task 11: Append-only audit and activity logging
 
 **Files:**
-- Create: `apps/society/src/lib/audit.ts`, `apps/society/src/app/(app)/settings/audit/page.tsx`
+- Modify: `apps/society/src/lib/audit.ts` (add `listAudit` to the `appendAudit` module created in Task 3)
+- Create: `apps/society/src/app/(app)/settings/audit/page.tsx`
 - Test: `apps/society/tests/integration/audit.test.ts`
 
 **Interfaces:**
-- Consumes: `db`, `auditLogs` from Task 3.
-- Produces: `appendAudit(input: {actorId:string; branchId:string; action:string; entityType:string; entityId:string; before:unknown; after:unknown}): Promise<void>`; `listAudit(query: {actorId?:string; entityType?:string; from?:Date; to?:Date; page:number}, actorId: string): Promise<{rows:AuditLog[]; total:number}>`.
+- Consumes: `db`, `auditLogs`, `appendAudit` from Task 3.
+- Produces: `listAudit(query: {actorId?:string; entityType?:string; from?:Date; to?:Date; page:number}, actorId: string): Promise<{rows:AuditLog[]; total:number}>`; `appendAudit` remains available unchanged with its optional `tx` parameter.
 
 - [ ] **Step 1: Write failing tests**: an appended row cannot be changed by a subsequent `appendAudit` call; `listAudit` respects actor/entity/date filters; a non-auditor cannot list.
 - [ ] **Step 2: Run tests — expected FAIL.**
-- [ ] **Step 3: Implement `appendAudit` and the audit page**; grant the application DB role `INSERT`/`SELECT` only on `auditLogs`.
+- [ ] **Step 3: Implement `listAudit` and the audit page**; grant the application DB role `INSERT`/`SELECT` only on `auditLogs` (no `UPDATE`/`DELETE`).
 - [ ] **Step 4: Run tests — expected PASS.**
 - [ ] **Step 5: Commit** `feat: add append-only audit trail`.
 
@@ -289,7 +291,7 @@ apps/society/
 
 - [ ] **Step 1: Write failing tests** covering: equal debits/credits succeeds and writes exactly two `ledgerEntries`; unequal entries throw `UnbalancedVoucherError` and leave zero rows; `reverseVoucher` creates reversing entries and never mutates the original; an odd paise amount posts exactly (no rounding).
 - [ ] **Step 2: Run tests — expected FAIL.**
-- [ ] **Step 3: Implement the schema, services and ledger-account page**; `postEntries` runs in a single `db.transaction`, sums both sides, and calls `appendAudit` inside the same transaction.
+- [ ] **Step 3: Implement the schema, services and ledger-account page**; `postEntries` runs in a single `db.transaction`, sums both sides, and calls `appendAudit(input, tx)` with the transaction client inside that same transaction.
 - [ ] **Step 4: Run tests — expected PASS.**
 - [ ] **Step 5: Commit** `feat: add chart of accounts and balanced posting engine`.
 
