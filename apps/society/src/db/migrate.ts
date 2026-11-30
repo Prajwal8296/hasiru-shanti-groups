@@ -1,26 +1,37 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { Pool } from 'pg';
 
-const migrationsDir = fileURLToPath(new URL('./migrations/', import.meta.url));
+/** Works both from the app directory (dev/CLI) and the monorepo root (tests). */
+function migrationsDirectory(): string {
+  const candidates = [
+    resolve(process.cwd(), 'src/db/migrations'),
+    resolve(process.cwd(), 'apps/society/src/db/migrations'),
+  ];
+  const found = candidates.find((candidate) => existsSync(candidate));
+  if (!found) {
+    throw new Error(`Migrations directory not found in: ${candidates.join(', ')}`);
+  }
+  return found;
+}
 const foundationFileName = '0000_foundation.sql';
 const migrationFileName = /^\d{4}_[a-z0-9_-]+\.sql$/i;
 
 /** The original foundation SQL, read verbatim from disk. */
 export function foundationMigrationSql(): string {
-  return readFileSync(resolve(migrationsDir, foundationFileName), 'utf8');
+  return readFileSync(resolve(migrationsDirectory(), foundationFileName), 'utf8');
 }
 
 /** Ordered migration filenames (0000, 0001, ...), never filesystem order. */
 export function migrationFiles(): string[] {
-  return readdirSync(migrationsDir)
+  return readdirSync(migrationsDirectory())
     .filter((name) => migrationFileName.test(name))
     .sort();
 }
 
 export function migrationSql(fileName: string): string {
-  return readFileSync(resolve(migrationsDir, fileName), 'utf8');
+  return readFileSync(resolve(migrationsDirectory(), fileName), 'utf8');
 }
 
 /**
