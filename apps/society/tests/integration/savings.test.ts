@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   auditLogs,
   branches,
@@ -15,6 +15,7 @@ import {
   userBranches,
   users,
 } from '../../src/db';
+import { formatMemberNo } from '../../src/lib/ids';
 import { ForbiddenError, invalidatePermissionCache } from '../../src/lib/rbac/guards';
 import { PERMISSIONS } from '../../src/lib/rbac/permissions';
 import {
@@ -22,11 +23,18 @@ import {
   DuplicateSchemeCodeError,
   getAccount,
   listAccounts,
+  listEligibleMembers,
   listSchemes,
   openAccount,
   schemeSchema,
 } from '../../src/lib/savings/service';
 import { createTestDb } from '../helpers/db';
+
+/** Deterministically force one sequence collision to exercise the retry path. */
+vi.mock('../../src/lib/ids', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/lib/ids')>();
+  return { ...actual, formatMemberNo: vi.fn(actual.formatMemberNo) };
+});
 
 let closeDb: () => Promise<void>;
 let societyId: string;
@@ -462,5 +470,74 @@ describe('getAccount', () => {
     expect((await getAccount(kaAccount.id, managerId)).accountNo).toBe('KA-000001');
     await expect(getAccount(mhAccount.id, managerId)).rejects.toBeInstanceOf(ForbiddenError);
     await expect(getAccount(randomUUID(), adminId)).rejects.toThrow(/account not found/i);
+  });
+});
+
+describe('openAccount sequence collision', () => {
+  it('retries in a fresh transaction and opens with the next free number', async () => {
+    const adminRole = await createRole('admin', [VIEW, OPEN]);
+    const adminId = await createActor(adminRole, [karnataka, maharashtra]);
+    const member = await insertMember(karnataka, 'KA-000001');
+    const otherMember = await insertMember(karnataka, 'KA-000002');
+    const scheme = await insertScheme(karnataka, 'KA_REG');
+    // Another opener took KA-000001 after this call's first allocation.
+    await db.insert(savingAccounts).values({
+      branchId: karnataka,
+      memberId: otherMember.id,
+      schemeId: scheme.id,
+      accountNo: 'KA-000001',
+      status: 'active',
+      balancePaise: 0n,
+      openedOn: '2026-01-01',
+    });
+
+    const formatSpy = vi.mocked(formatMemberNo);
+    formatSpy.mockClear();
+    formatSpy.mockImplementationOnce(() => 'KA-000001');
+    const opened = await openAccount(
+      { branchId: karnataka, memberId: member.id, schemeId: scheme.id },
+      adminId,
+    );
+
+    expect(opened.accountNo).toBe('KA-000002');
+    expect(formatSpy).toHaveBeenCalledTimes(2);
+    expect(await db.select().from(savingAccounts)).toHaveLength(2);
+    const logs = await db.select().from(auditLogs);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatchObject({ entityId: opened.id, action: 'saving_account.open' });
+  });
+});
+
+describe('listEligibleMembers', () => {
+  it('is branch-scoped, returns only picker fields, and searches by number or name', async () => {
+    const managerRole = await createRole('manager', [VIEW, OPEN]);
+    const managerId = await createActor(managerRole, [karnataka]);
+    const adminRole = await createRole('admin', [VIEW, OPEN]);
+    const adminId = await createActor(adminRole);
+    const kaMember = await insertMember(karnataka, 'KA-000001');
+    await insertMember(maharashtra, 'MH-000001');
+
+    const scoped = await listEligibleMembers({ page: 1 }, managerId);
+    expect(scoped.rows.map((row) => row.memberNo)).toEqual([kaMember.memberNo]);
+    expect(scoped.total).toBe(1);
+    expect(Object.keys(scoped.rows[0]!).sort()).toEqual(['id', 'memberNo', 'name']);
+    expect((await listEligibleMembers({ page: 1 }, adminId)).total).toBe(2);
+    expect(
+      (await listEligibleMembers({ search: 'mh-000', page: 1 }, adminId)).rows.map(
+        (row) => row.memberNo,
+      ),
+    ).toEqual(['MH-000001']);
+    expect((await listEligibleMembers({ search: 'member ka', page: 1 }, adminId)).total).toBe(1);
+  });
+
+  it('works for a savings-only actor without member.view, and denies without savings.open', async () => {
+    const savingsRole = await createRole('savings-only', [VIEW, OPEN]);
+    const savingsId = await createActor(savingsRole, [karnataka]);
+    await insertMember(karnataka, 'KA-000001');
+    expect((await listEligibleMembers({ page: 1 }, savingsId)).total).toBe(1);
+
+    const viewerRole = await createRole('viewer', [VIEW]);
+    const viewerId = await createActor(viewerRole, [karnataka]);
+    await expect(listEligibleMembers({ page: 1 }, viewerId)).rejects.toBeInstanceOf(ForbiddenError);
   });
 });

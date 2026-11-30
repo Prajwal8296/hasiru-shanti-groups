@@ -1,8 +1,9 @@
-import { and, asc, count, eq, inArray, type SQL } from 'drizzle-orm';
+import { and, asc, count, eq, ilike, inArray, or, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   branches,
   db,
+  members,
   savingAccounts,
   savingSchemes,
   society,
@@ -12,7 +13,7 @@ import {
 } from '../../db';
 import { appendAudit } from '../audit';
 import { formatMemberNo } from '../ids';
-import { getMember } from '../members/service';
+import { getMember, type Member } from '../members/service';
 import {
   assertBranchAccess,
   ForbiddenError,
@@ -27,6 +28,12 @@ export type SavingAccount = typeof savingAccounts.$inferSelect;
 
 /** Matches the member and audit list page size. */
 export const SAVINGS_ACCOUNTS_PER_PAGE = 30;
+
+/** Page size for the branch-scoped member picker on the account form. */
+export const ELIGIBLE_MEMBERS_PER_PAGE = 30;
+
+/** A sequence collision is retried a bounded number of times. */
+const MAX_ACCOUNT_OPEN_ATTEMPTS = 3;
 
 /** Shared validation for the account form and the service mutation. */
 export const openAccountSchema = z.object({
@@ -184,8 +191,11 @@ export async function createScheme(
 }
 
 /** Read-only, branch-scoped list of schemes visible to the actor. */
-export async function listSchemes(actorId: string): Promise<SavingScheme[]> {
-  const actor = await authorizeActor(actorId, PERMISSIONS.SAVINGS_VIEW);
+export async function listSchemes(
+  actorId: string,
+  permission: Permission = PERMISSIONS.SAVINGS_VIEW,
+): Promise<SavingScheme[]> {
+  const actor = await authorizeActor(actorId, permission);
   const scope = scopedBranchIds(actor);
   if (scope?.length === 0) {
     return [];
@@ -225,6 +235,8 @@ async function nextAccountNo(
  * Open a zero-balance account for a member and scheme in the same branch.
  * Re-checks the member's branch scope and the scheme's branch inside one
  * transaction, so a rejected request leaves neither an account nor audit rows.
+ * A sequence collision with a concurrent opener is retried in a fresh
+ * transaction that re-reads the latest numbers.
  */
 export async function openAccount(
   input: OpenAccountInput,
@@ -237,6 +249,26 @@ export async function openAccount(
   // branches the actor cannot reach.
   const member = await getMember(data.memberId, actorId, PERMISSIONS.SAVINGS_OPEN);
 
+  let lastDuplicate: DuplicateAccountNoError | undefined;
+  for (let attempt = 0; attempt < MAX_ACCOUNT_OPEN_ATTEMPTS; attempt += 1) {
+    try {
+      return await openAccountAttempt(data, actor, member);
+    } catch (error) {
+      if (!(error instanceof DuplicateAccountNoError)) {
+        throw error;
+      }
+      lastDuplicate = error;
+    }
+  }
+  throw lastDuplicate ?? new Error('Saving account could not be opened');
+}
+
+/** One transactional attempt; a duplicate number rolls the whole attempt back. */
+async function openAccountAttempt(
+  data: OpenAccountInput,
+  actor: User,
+  member: Member,
+): Promise<SavingAccount> {
   return db.transaction(async (tx) => {
     const [branch] = await tx
       .select({ id: branches.id, code: branches.code })
@@ -359,4 +391,55 @@ export async function getAccount(id: string, actorId: string): Promise<SavingAcc
   }
   assertBranchAccess(actor, account.branchId);
   return account;
+}
+
+const LIKE_ESCAPE = /[\\%_]/g;
+
+function likePattern(search: string): string {
+  return `%${search.replace(LIKE_ESCAPE, '\\$&')}%`;
+}
+
+export type EligibleMember = { id: string; name: string; memberNo: string };
+
+/**
+ * Branch-scoped, searchable, paginated members for the account-opening picker.
+ * Deliberately requires only `savings.open`, not `member.view`, and returns no
+ * KYC or other member fields.
+ */
+export async function listEligibleMembers(
+  query: { search?: string; page: number },
+  actorId: string,
+): Promise<{ rows: EligibleMember[]; total: number }> {
+  const actor = await authorizeActor(actorId, PERMISSIONS.SAVINGS_OPEN);
+  const scope = scopedBranchIds(actor);
+  if (scope?.length === 0) {
+    return { rows: [], total: 0 };
+  }
+  const filters: SQL[] = [];
+  if (scope) {
+    filters.push(inArray(members.branchId, scope));
+  }
+  const search = query.search?.trim();
+  if (search) {
+    const pattern = likePattern(search);
+    const match = or(ilike(members.name, pattern), ilike(members.memberNo, pattern));
+    if (match) {
+      filters.push(match);
+    }
+  }
+  const where = filters.length ? and(...filters) : undefined;
+  const page = Number.isInteger(query.page) && query.page > 0 ? query.page : 1;
+
+  const [{ value: total }] = await db
+    .select({ value: count() })
+    .from(members)
+    .where(where);
+  const rows = await db
+    .select({ id: members.id, name: members.name, memberNo: members.memberNo })
+    .from(members)
+    .where(where)
+    .orderBy(asc(members.memberNo))
+    .limit(ELIGIBLE_MEMBERS_PER_PAGE)
+    .offset((page - 1) * ELIGIBLE_MEMBERS_PER_PAGE);
+  return { rows, total: Number(total) };
 }
