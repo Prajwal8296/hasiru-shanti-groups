@@ -10,6 +10,7 @@ import {
 import {
   auditLogs,
   branches,
+  ledgerAccounts,
   members,
   permissions,
   rolePermissions,
@@ -379,6 +380,79 @@ describe('foundation schema migration', () => {
       } else {
         process.env.SEED_USER_PASSWORD = originalPassword;
       }
+      await close();
+    }
+  });
+
+  it('seeds exact savings grants and cash/savings liability accounts for every branch', async () => {
+    const { db, close } = await createTestDb();
+    try {
+      await seed(db);
+
+      const savingsGrants = async (roleName: string): Promise<string[]> => {
+        const [role] = await db.select().from(roles).where(eq(roles.name, roleName)).limit(1);
+        const rows = await db
+          .select({ key: permissions.key })
+          .from(rolePermissions)
+          .innerJoin(permissions, eq(rolePermissions.permissionId, permissions.id))
+          .where(eq(rolePermissions.roleId, role!.id));
+        return rows
+          .map((row) => row.key)
+          .filter((key) => key.startsWith('savings.'))
+          .sort();
+      };
+      expect(await savingsGrants('admin')).toEqual([
+        'savings.open',
+        'savings.reverse',
+        'savings.transact',
+        'savings.view',
+      ]);
+      expect(await savingsGrants('manager')).toEqual([
+        'savings.open',
+        'savings.transact',
+        'savings.view',
+      ]);
+      expect(await savingsGrants('accountant')).toEqual([
+        'savings.open',
+        'savings.transact',
+        'savings.view',
+      ]);
+      expect(await savingsGrants('collector')).toEqual(['savings.transact', 'savings.view']);
+      expect(await savingsGrants('viewer')).toEqual(['savings.view']);
+
+      const [seededBranch] = await db.select().from(branches);
+      const accounts = await db.select().from(ledgerAccounts);
+      expect(
+        accounts
+          .map((account) => ({
+            branchId: account.branchId,
+            code: account.code,
+            type: account.type,
+          }))
+          .sort((a, b) => a.code.localeCompare(b.code)),
+      ).toEqual([
+        { branchId: seededBranch!.id, code: 'CASH', type: 'asset' },
+        { branchId: seededBranch!.id, code: 'SAVINGS_LIABILITY', type: 'liability' },
+      ]);
+
+      // A second seed must be idempotent and cover branches added after bootstrap.
+      await db
+        .insert(branches)
+        .values({ societyId: seededBranch!.societyId, code: 'MH', name: 'Maharashtra' });
+      await seed(db);
+      const allBranches = await db.select().from(branches);
+      const allAccounts = await db.select().from(ledgerAccounts);
+      expect(allBranches).toHaveLength(2);
+      expect(allAccounts).toHaveLength(4);
+      for (const branch of allBranches) {
+        expect(
+          allAccounts
+            .filter((account) => account.branchId === branch.id)
+            .map((account) => account.code)
+            .sort(),
+        ).toEqual(['CASH', 'SAVINGS_LIABILITY']);
+      }
+    } finally {
       await close();
     }
   });

@@ -37,7 +37,11 @@ import {
   refreshAccess,
   scopedBranches,
 } from '../../src/lib/rbac/guards';
-import { ALL_PERMISSIONS, PERMISSIONS } from '../../src/lib/rbac/permissions';
+import {
+  ALL_PERMISSIONS,
+  DEFAULT_ROLE_PERMISSIONS,
+  PERMISSIONS,
+} from '../../src/lib/rbac/permissions';
 import { createTestDb } from '../helpers/db';
 
 let closeDb: () => Promise<void>;
@@ -119,8 +123,52 @@ describe('permission catalog', () => {
       'rules.verify',
       'audit.view',
       'import.run',
+      'savings.view',
+      'savings.open',
+      'savings.transact',
+      'savings.reverse',
     ]);
     expect(ALL_PERMISSIONS).toHaveLength(Object.values(PERMISSIONS).length);
+  });
+
+  it('exposes the savings permission keys with their exact values', () => {
+    expect({
+      SAVINGS_VIEW: PERMISSIONS.SAVINGS_VIEW,
+      SAVINGS_OPEN: PERMISSIONS.SAVINGS_OPEN,
+      SAVINGS_TRANSACT: PERMISSIONS.SAVINGS_TRANSACT,
+      SAVINGS_REVERSE: PERMISSIONS.SAVINGS_REVERSE,
+    }).toEqual({
+      SAVINGS_VIEW: 'savings.view',
+      SAVINGS_OPEN: 'savings.open',
+      SAVINGS_TRANSACT: 'savings.transact',
+      SAVINGS_REVERSE: 'savings.reverse',
+    });
+  });
+});
+
+describe('savings permission defaults', () => {
+  function savingsGrants(roleName: string): string[] {
+    return [...(DEFAULT_ROLE_PERMISSIONS[roleName] ?? [])]
+      .filter((permission) => permission.startsWith('savings.'))
+      .sort();
+  }
+
+  it('gives admin every savings permission and each other role exactly its savings grants', () => {
+    expect(DEFAULT_ROLE_PERMISSIONS.admin).toEqual(ALL_PERMISSIONS);
+    expect(savingsGrants('admin')).toEqual([
+      'savings.open',
+      'savings.reverse',
+      'savings.transact',
+      'savings.view',
+    ]);
+    expect(savingsGrants('manager')).toEqual(['savings.open', 'savings.transact', 'savings.view']);
+    expect(savingsGrants('accountant')).toEqual([
+      'savings.open',
+      'savings.transact',
+      'savings.view',
+    ]);
+    expect(savingsGrants('collector')).toEqual(['savings.transact', 'savings.view']);
+    expect(savingsGrants('viewer')).toEqual(['savings.view']);
   });
 });
 
