@@ -5,9 +5,11 @@ import {
   auditLogs,
   branches,
   db,
+  members,
   permissions,
   rolePermissions,
   roles,
+  savingAccounts,
   savingSchemes,
   society,
   userBranches,
@@ -18,7 +20,10 @@ import { PERMISSIONS } from '../../src/lib/rbac/permissions';
 import {
   createScheme,
   DuplicateSchemeCodeError,
+  getAccount,
+  listAccounts,
   listSchemes,
+  openAccount,
   schemeSchema,
 } from '../../src/lib/savings/service';
 import { createTestDb } from '../helpers/db';
@@ -78,6 +83,21 @@ async function insertScheme(
     .values({ societyId, branchId, code, name, rateBps })
     .returning();
   return scheme!;
+}
+
+/** Direct insert keeps the audit table free for assertions about openAccount. */
+async function insertMember(branchId: string, memberNo: string) {
+  const [member] = await db
+    .insert(members)
+    .values({
+      branchId,
+      memberNo,
+      name: `Member ${memberNo}`,
+      enrollDate: '2026-01-01',
+      mobile: '9876543210',
+    })
+    .returning();
+  return member!;
 }
 
 beforeEach(async () => {
@@ -241,5 +261,206 @@ describe('listSchemes', () => {
     const guestId = await createActor(guestRole, [karnataka]);
 
     await expect(listSchemes(guestId)).rejects.toBeInstanceOf(ForbiddenError);
+  });
+});
+
+describe('openAccount', () => {
+  it('denies an actor without savings.open and writes nothing', async () => {
+    const viewerRole = await createRole('viewer', [VIEW]);
+    const viewerId = await createActor(viewerRole, [karnataka]);
+    const member = await insertMember(karnataka, 'KA-000001');
+    const scheme = await insertScheme(karnataka, 'KA_REG');
+
+    await expect(
+      openAccount({ branchId: karnataka, memberId: member.id, schemeId: scheme.id }, viewerId),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+    expect(await db.select().from(savingAccounts)).toHaveLength(0);
+    expect(await db.select().from(auditLogs)).toHaveLength(0);
+  });
+
+  it('rejects an unknown member or scheme without writing anything', async () => {
+    const adminRole = await createRole('admin', [VIEW, OPEN]);
+    const adminId = await createActor(adminRole, [karnataka]);
+    const member = await insertMember(karnataka, 'KA-000001');
+    const scheme = await insertScheme(karnataka, 'KA_REG');
+
+    await expect(
+      openAccount(
+        { branchId: karnataka, memberId: randomUUID(), schemeId: scheme.id },
+        adminId,
+      ),
+    ).rejects.toThrow(/member not found/i);
+    await expect(
+      openAccount(
+        { branchId: karnataka, memberId: member.id, schemeId: randomUUID() },
+        adminId,
+      ),
+    ).rejects.toThrow(/scheme not found/i);
+    expect(await db.select().from(savingAccounts)).toHaveLength(0);
+    expect(await db.select().from(auditLogs)).toHaveLength(0);
+  });
+
+  it('rejects a member in another branch, even for an admin, without writes', async () => {
+    const adminRole = await createRole('admin', [VIEW, OPEN]);
+    const adminId = await createActor(adminRole, [karnataka, maharashtra]);
+    const member = await insertMember(maharashtra, 'MH-000001');
+    const scheme = await insertScheme(karnataka, 'KA_REG');
+
+    await expect(
+      openAccount({ branchId: karnataka, memberId: member.id, schemeId: scheme.id }, adminId),
+    ).rejects.toThrow(/member.*branch/i);
+    expect(await db.select().from(savingAccounts)).toHaveLength(0);
+    expect(await db.select().from(auditLogs)).toHaveLength(0);
+  });
+
+  it('denies a member outside the actor scope and a scheme in another branch', async () => {
+    const managerRole = await createRole('manager', [VIEW, OPEN]);
+    const managerId = await createActor(managerRole, [karnataka]);
+    const outsideMember = await insertMember(maharashtra, 'MH-000001');
+    const localMember = await insertMember(karnataka, 'KA-000001');
+    const localScheme = await insertScheme(karnataka, 'KA_REG');
+    const outsideScheme = await insertScheme(maharashtra, 'MH_REG');
+
+    await expect(
+      openAccount(
+        { branchId: karnataka, memberId: outsideMember.id, schemeId: localScheme.id },
+        managerId,
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(
+      openAccount(
+        { branchId: karnataka, memberId: localMember.id, schemeId: outsideScheme.id },
+        managerId,
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+    expect(await db.select().from(savingAccounts)).toHaveLength(0);
+    expect(await db.select().from(auditLogs)).toHaveLength(0);
+  });
+
+  it('generates an independent branch-prefixed sequence with a zero opening balance', async () => {
+    const adminRole = await createRole('admin', [VIEW, OPEN]);
+    const adminId = await createActor(adminRole, [karnataka, maharashtra]);
+    const kaMember1 = await insertMember(karnataka, 'KA-000001');
+    const kaMember2 = await insertMember(karnataka, 'KA-000002');
+    const mhMember = await insertMember(maharashtra, 'MH-000001');
+    const kaScheme = await insertScheme(karnataka, 'KA_REG');
+    const mhScheme = await insertScheme(maharashtra, 'MH_REG');
+
+    const first = await openAccount(
+      { branchId: karnataka, memberId: kaMember1.id, schemeId: kaScheme.id },
+      adminId,
+    );
+    const second = await openAccount(
+      { branchId: karnataka, memberId: kaMember2.id, schemeId: kaScheme.id },
+      adminId,
+    );
+    const third = await openAccount(
+      { branchId: maharashtra, memberId: mhMember.id, schemeId: mhScheme.id },
+      adminId,
+    );
+
+    expect([first.accountNo, second.accountNo, third.accountNo]).toEqual([
+      'KA-000001',
+      'KA-000002',
+      'MH-000001',
+    ]);
+    for (const account of [first, second, third]) {
+      expect(account.balancePaise).toBe(0n);
+      expect(account.status).toBe('active');
+      expect(account.openedOn).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    }
+  });
+
+  it('appends exactly one audit row for the new account', async () => {
+    const adminRole = await createRole('admin', [VIEW, OPEN]);
+    const adminId = await createActor(adminRole, [karnataka]);
+    const member = await insertMember(karnataka, 'KA-000001');
+    const scheme = await insertScheme(karnataka, 'KA_REG');
+
+    const account = await openAccount(
+      { branchId: karnataka, memberId: member.id, schemeId: scheme.id },
+      adminId,
+    );
+    const logs = await db.select().from(auditLogs);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatchObject({
+      actorId: adminId,
+      branchId: karnataka,
+      action: 'saving_account.open',
+      entityType: 'saving_account',
+      entityId: account.id,
+    });
+    expect(logs[0]!.after).toMatchObject({
+      accountNo: account.accountNo,
+      branchId: karnataka,
+      memberId: member.id,
+      schemeId: scheme.id,
+      balancePaise: '0',
+    });
+  });
+});
+
+describe('listAccounts', () => {
+  it('hides other branches from a scoped actor and filters by member', async () => {
+    const managerRole = await createRole('manager', [VIEW, OPEN]);
+    const managerId = await createActor(managerRole, [karnataka]);
+    const adminRole = await createRole('admin', [VIEW, OPEN]);
+    const adminId = await createActor(adminRole);
+    const kaMember = await insertMember(karnataka, 'KA-000001');
+    const mhMember = await insertMember(maharashtra, 'MH-000001');
+    const kaScheme = await insertScheme(karnataka, 'KA_REG');
+    const mhScheme = await insertScheme(maharashtra, 'MH_REG');
+
+    await openAccount(
+      { branchId: karnataka, memberId: kaMember.id, schemeId: kaScheme.id },
+      adminId,
+    );
+    await openAccount(
+      { branchId: maharashtra, memberId: mhMember.id, schemeId: mhScheme.id },
+      adminId,
+    );
+
+    const scoped = await listAccounts({ page: 1 }, managerId);
+    expect(scoped.rows.map((row) => row.branchId)).toEqual([karnataka]);
+    expect(scoped.total).toBe(1);
+    expect((await listAccounts({ page: 1 }, adminId)).total).toBe(2);
+    expect((await listAccounts({ memberId: mhMember.id, page: 1 }, adminId)).rows).toHaveLength(1);
+    expect((await listAccounts({ memberId: kaMember.id, page: 1 }, managerId)).total).toBe(1);
+  });
+
+  it('returns an empty page to a scoped actor with no branches, and denies without savings.view', async () => {
+    const viewerRole = await createRole('viewer', [VIEW]);
+    const viewerId = await createActor(viewerRole);
+    const guestRole = await createRole('guest', [OPEN]);
+    const guestId = await createActor(guestRole, [karnataka]);
+
+    expect(await listAccounts({ page: 1 }, viewerId)).toEqual({ rows: [], total: 0 });
+    await expect(listAccounts({ page: 1 }, guestId)).rejects.toBeInstanceOf(ForbiddenError);
+  });
+});
+
+describe('getAccount', () => {
+  it('reads an account in scope, denies one outside scope, and rejects an unknown id', async () => {
+    const managerRole = await createRole('manager', [VIEW, OPEN]);
+    const managerId = await createActor(managerRole, [karnataka]);
+    const adminRole = await createRole('admin', [VIEW, OPEN]);
+    const adminId = await createActor(adminRole);
+    const kaMember = await insertMember(karnataka, 'KA-000001');
+    const mhMember = await insertMember(maharashtra, 'MH-000001');
+    const kaScheme = await insertScheme(karnataka, 'KA_REG');
+    const mhScheme = await insertScheme(maharashtra, 'MH_REG');
+
+    const kaAccount = await openAccount(
+      { branchId: karnataka, memberId: kaMember.id, schemeId: kaScheme.id },
+      adminId,
+    );
+    const mhAccount = await openAccount(
+      { branchId: maharashtra, memberId: mhMember.id, schemeId: mhScheme.id },
+      adminId,
+    );
+
+    expect((await getAccount(kaAccount.id, managerId)).accountNo).toBe('KA-000001');
+    await expect(getAccount(mhAccount.id, managerId)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(getAccount(randomUUID(), adminId)).rejects.toThrow(/account not found/i);
   });
 });

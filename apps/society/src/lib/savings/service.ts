@@ -1,14 +1,18 @@
-import { and, asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, count, eq, inArray, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   branches,
   db,
+  savingAccounts,
   savingSchemes,
   society,
   users,
+  type Db,
   type User,
 } from '../../db';
 import { appendAudit } from '../audit';
+import { formatMemberNo } from '../ids';
+import { getMember } from '../members/service';
 import {
   assertBranchAccess,
   ForbiddenError,
@@ -19,6 +23,27 @@ import {
 import { PERMISSIONS, type Permission } from '../rbac/permissions';
 
 export type SavingScheme = typeof savingSchemes.$inferSelect;
+export type SavingAccount = typeof savingAccounts.$inferSelect;
+
+/** Matches the member and audit list page size. */
+export const SAVINGS_ACCOUNTS_PER_PAGE = 30;
+
+/** Shared validation for the account form and the service mutation. */
+export const openAccountSchema = z.object({
+  branchId: z.uuid(),
+  memberId: z.uuid(),
+  schemeId: z.uuid(),
+});
+
+export type OpenAccountInput = z.input<typeof openAccountSchema>;
+export type ListAccountsQuery = { memberId?: string; page: number };
+
+export class DuplicateAccountNoError extends Error {
+  constructor(accountNo: string) {
+    super(`Account number already exists in this branch: ${accountNo}`);
+    this.name = 'DuplicateAccountNoError';
+  }
+}
 
 /** Code and rate rules shared by the schemes form and the service mutation. */
 export const schemeSchema = z.object({
@@ -170,4 +195,168 @@ export async function listSchemes(actorId: string): Promise<SavingScheme[]> {
     .from(savingSchemes)
     .where(scope ? inArray(savingSchemes.branchId, scope) : undefined)
     .orderBy(asc(savingSchemes.code), asc(savingSchemes.createdAt));
+}
+
+/** Allocate the next account sequence for a branch using its code as prefix. */
+async function nextAccountNo(
+  tx: Db,
+  branchId: string,
+  branchCode: string,
+): Promise<string> {
+  const existing = await tx
+    .select({ accountNo: savingAccounts.accountNo })
+    .from(savingAccounts)
+    .where(eq(savingAccounts.branchId, branchId));
+  const prefix = `${branchCode}-`;
+  let last = 0;
+  for (const row of existing) {
+    if (!row.accountNo.startsWith(prefix)) {
+      continue;
+    }
+    const suffix = row.accountNo.slice(prefix.length);
+    if (/^\d+$/.test(suffix)) {
+      last = Math.max(last, Number(suffix));
+    }
+  }
+  return formatMemberNo(branchCode, last + 1);
+}
+
+/**
+ * Open a zero-balance account for a member and scheme in the same branch.
+ * Re-checks the member's branch scope and the scheme's branch inside one
+ * transaction, so a rejected request leaves neither an account nor audit rows.
+ */
+export async function openAccount(
+  input: OpenAccountInput,
+  actorId: string,
+): Promise<SavingAccount> {
+  const data = openAccountSchema.parse(input);
+  const actor = await authorizeActor(actorId, PERMISSIONS.SAVINGS_OPEN);
+  assertBranchAccess(actor, data.branchId);
+  // getMember reloads the actor, requires savings.open, and refuses members in
+  // branches the actor cannot reach.
+  const member = await getMember(data.memberId, actorId, PERMISSIONS.SAVINGS_OPEN);
+
+  return db.transaction(async (tx) => {
+    const [branch] = await tx
+      .select({ id: branches.id, code: branches.code })
+      .from(branches)
+      .where(eq(branches.id, data.branchId))
+      .limit(1);
+    if (!branch) {
+      throw new Error(`Branch not found: ${data.branchId}`);
+    }
+    if (member.branchId !== data.branchId) {
+      throw new ForbiddenError(`Member is not in branch: ${data.branchId}`);
+    }
+    const [scheme] = await tx
+      .select({ id: savingSchemes.id, branchId: savingSchemes.branchId })
+      .from(savingSchemes)
+      .where(eq(savingSchemes.id, data.schemeId))
+      .limit(1);
+    if (!scheme) {
+      throw new Error(`Saving scheme not found: ${data.schemeId}`);
+    }
+    assertBranchAccess(actor, scheme.branchId);
+    if (scheme.branchId !== data.branchId) {
+      throw new ForbiddenError(`Saving scheme is not in branch: ${data.branchId}`);
+    }
+
+    const accountNo = await nextAccountNo(tx, data.branchId, branch.code);
+    let created: SavingAccount | undefined;
+    try {
+      [created] = await tx
+        .insert(savingAccounts)
+        .values({
+          branchId: data.branchId,
+          memberId: data.memberId,
+          schemeId: data.schemeId,
+          accountNo,
+          status: 'active',
+          balancePaise: 0n,
+          openedOn: new Date().toISOString().slice(0, 10),
+        })
+        .returning();
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        // Backstop for a concurrent open that took the same sequence number.
+        throw new DuplicateAccountNoError(accountNo);
+      }
+      throw error;
+    }
+    if (!created) {
+      throw new Error('Saving account insert did not return a row');
+    }
+
+    await appendAudit(
+      {
+        actorId: actor.id,
+        branchId: created.branchId,
+        action: 'saving_account.open',
+        entityType: 'saving_account',
+        entityId: created.id,
+        before: null,
+        after: {
+          accountNo: created.accountNo,
+          branchId: created.branchId,
+          memberId: created.memberId,
+          schemeId: created.schemeId,
+          // JSONB cannot serialize a bigint; the ledger uses the same string form.
+          balancePaise: created.balancePaise.toString(),
+          openedOn: created.openedOn,
+        },
+      },
+      tx,
+    );
+    return created;
+  });
+}
+
+/** Read-only, branch-scoped, paginated account list. */
+export async function listAccounts(
+  query: ListAccountsQuery,
+  actorId: string,
+): Promise<{ rows: SavingAccount[]; total: number }> {
+  const actor = await authorizeActor(actorId, PERMISSIONS.SAVINGS_VIEW);
+  const scope = scopedBranchIds(actor);
+  const filters: SQL[] = [];
+  if (query.memberId) {
+    const member = await getMember(query.memberId, actorId, PERMISSIONS.SAVINGS_VIEW);
+    filters.push(eq(savingAccounts.memberId, member.id));
+  } else if (scope?.length === 0) {
+    return { rows: [], total: 0 };
+  }
+  if (scope) {
+    filters.push(inArray(savingAccounts.branchId, scope));
+  }
+  const where = filters.length ? and(...filters) : undefined;
+  const page = Number.isInteger(query.page) && query.page > 0 ? query.page : 1;
+
+  const [{ value: total }] = await db
+    .select({ value: count() })
+    .from(savingAccounts)
+    .where(where);
+  const rows = await db
+    .select()
+    .from(savingAccounts)
+    .where(where)
+    .orderBy(asc(savingAccounts.accountNo))
+    .limit(SAVINGS_ACCOUNTS_PER_PAGE)
+    .offset((page - 1) * SAVINGS_ACCOUNTS_PER_PAGE);
+  return { rows, total: Number(total) };
+}
+
+/** Read one account, refusing records in branches outside the actor's scope. */
+export async function getAccount(id: string, actorId: string): Promise<SavingAccount> {
+  const actor = await authorizeActor(actorId, PERMISSIONS.SAVINGS_VIEW);
+  const [account] = await db
+    .select()
+    .from(savingAccounts)
+    .where(eq(savingAccounts.id, id))
+    .limit(1);
+  if (!account) {
+    throw new Error(`Saving account not found: ${id}`);
+  }
+  assertBranchAccess(actor, account.branchId);
+  return account;
 }
