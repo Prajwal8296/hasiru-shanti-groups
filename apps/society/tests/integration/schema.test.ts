@@ -511,6 +511,7 @@ describe('savings schema migration', () => {
         'saving_transactions.paise': 'bigint',
         'saving_transactions.actor_id': 'uuid',
         'saving_transactions.created_at': 'timestamp with time zone',
+        'saving_transactions.updated_at': 'timestamp with time zone',
       };
       expect([...actual.keys()].sort()).toEqual(Object.keys(expected).sort());
       for (const [key, type] of Object.entries(expected)) {

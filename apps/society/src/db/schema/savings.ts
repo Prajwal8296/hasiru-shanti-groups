@@ -84,6 +84,7 @@ export const savingTransactions = pgTable(
     paise: bigint('paise', { mode: 'bigint' }).notNull(),
     actorId: uuid('actor_id').references(() => users.id, { onDelete: 'set null' }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
     index('saving_transactions_account_id_created_at_idx').on(table.accountId, table.createdAt),

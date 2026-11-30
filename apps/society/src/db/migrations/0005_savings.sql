@@ -38,7 +38,8 @@ CREATE TABLE saving_transactions (
   type saving_transaction_type NOT NULL,
   paise bigint NOT NULL,
   actor_id uuid REFERENCES users(id) ON DELETE SET NULL,
-  created_at timestamptz NOT NULL DEFAULT now()
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE UNIQUE INDEX saving_schemes_branch_code_unique ON saving_schemes (branch_id, code);
