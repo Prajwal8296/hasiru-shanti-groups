@@ -104,6 +104,26 @@ const navigation: NavItem[] = [
     ),
   },
   {
+    name: 'Savings schemes',
+    href: '/savings/schemes',
+    icon: (
+      <svg {...iconProps}>
+        <path d="M12 3v18M5 7h14M5 17h14" />
+        <circle cx="12" cy="12" r="3" />
+      </svg>
+    ),
+  },
+  {
+    name: 'Savings accounts',
+    href: '/savings/accounts',
+    icon: (
+      <svg {...iconProps}>
+        <rect x="3" y="5" width="18" height="14" rx="2" />
+        <path d="M3 10h18M7 15h4" />
+      </svg>
+    ),
+  },
+  {
     name: 'Chart of accounts',
     href: '/settings/accounts',
     icon: (
@@ -153,7 +173,7 @@ const navigation: NavItem[] = [
   },
 ];
 
-/** Phase 0 navigation only. Later tasks add pages behind these routes. */
+/** Phase 1A navigation. Pages enforce their own permission and branch checks. */
 export function Sidebar() {
   const pathname = usePathname() ?? '/';
 
@@ -202,7 +222,7 @@ export function Sidebar() {
         </ul>
       </nav>
 
-      <p className="hidden px-6 text-xs text-brand-200 md:block">Staff console · Phase 0</p>
+      <p className="hidden px-6 text-xs text-brand-200 md:block">Staff console · Phase 1A</p>
     </aside>
   );
 }

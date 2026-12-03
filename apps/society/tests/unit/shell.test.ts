@@ -19,7 +19,7 @@ const render = (node: ReactNode) => renderToStaticMarkup(node);
 const user = { name: 'Demo Admin', email: 'demo@hasirushanti.in' };
 
 describe('app shell markup', () => {
-  it('links only to Phase 0 routes inside a labelled navigation landmark', () => {
+  it('links to Phase 1A savings routes inside a labelled navigation landmark', () => {
     const html = render(createElement(Sidebar));
 
     expect(html).toContain('aria-label="Main navigation"');
@@ -28,6 +28,8 @@ describe('app shell markup', () => {
       ['Members', '/members'],
       ['Branches', '/branches'],
       ['Users', '/users'],
+      ['Savings schemes', '/savings/schemes'],
+      ['Savings accounts', '/savings/accounts'],
       ['Audit log', '/settings/audit'],
       ['Chart of accounts', '/settings/accounts'],
       ['Settings', '/settings/roles'],

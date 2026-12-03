@@ -5,6 +5,7 @@ import { listBranches } from '../../lib/branches/service';
 import { listMembers } from '../../lib/members/service';
 import { hasPermission, PERMISSIONS, scopedBranches } from '../../lib/rbac/guards';
 import { getRules } from '../../lib/rules/gate';
+import { listAccounts } from '../../lib/savings/service';
 
 export const metadata: Metadata = { title: 'Dashboard' };
 
@@ -13,12 +14,15 @@ export default async function HomePage() {
 
   // The services re-authorize and apply branch scope on every call. A user
   // without a read grant sees no number instead of breaking the whole page.
-  const [memberCount, branchCount, rules] = await Promise.all([
+  const [memberCount, branchCount, savingsAccountCount, rules] = await Promise.all([
     hasPermission(user, PERMISSIONS.MEMBER_VIEW)
       ? listMembers({ page: 1 }, user.id).then(({ total }) => total)
       : Promise.resolve(null),
     hasPermission(user, PERMISSIONS.BRANCH_VIEW)
       ? listBranches(user.id).then((branches) => branches.length)
+      : Promise.resolve(null),
+    hasPermission(user, PERMISSIONS.SAVINGS_VIEW)
+      ? listAccounts({ page: 1 }, user.id).then(({ total }) => total)
       : Promise.resolve(null),
     getRules(),
   ]);
@@ -55,6 +59,15 @@ export default async function HomePage() {
             data-testid="dashboard-branch-count"
           >
             {branchCount ?? '—'}
+          </dd>
+        </Card>
+        <Card>
+          <dt className="text-sm font-medium text-slate-600">Savings accounts</dt>
+          <dd
+            className="mt-2 text-3xl font-semibold tabular-nums text-slate-900"
+            data-testid="dashboard-savings-account-count"
+          >
+            {savingsAccountCount ?? '—'}
           </dd>
         </Card>
       </dl>

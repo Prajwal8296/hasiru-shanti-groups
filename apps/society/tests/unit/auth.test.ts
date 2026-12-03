@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { hash as argonHash } from '@node-rs/argon2';
 import { eq } from 'drizzle-orm';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { cookieStore } = vi.hoisted(() => ({
@@ -29,7 +30,18 @@ import { POST as lock } from '../../src/app/api/auth/lock/route';
 import { POST as login } from '../../src/app/api/auth/login/route';
 import { POST as logout } from '../../src/app/api/auth/logout/route';
 import { POST as unlock } from '../../src/app/api/auth/unlock/route';
-import { auditLogs, db, roles, sessions, users } from '../../src/db';
+import {
+  auditLogs,
+  branches,
+  db,
+  members,
+  roles,
+  savingAccounts,
+  savingSchemes,
+  sessions,
+  society,
+  users,
+} from '../../src/db';
 import type { Db } from '../../src/db/client';
 import { seed } from '../../src/db/seed';
 import * as passwordModule from '../../src/lib/auth/password';
@@ -389,5 +401,66 @@ describe('session lock screen', () => {
     expect(await unlockSession(token, 'correct-horse-battery-staple')).toBe('invalid-password');
     expect(other.id).toBeTruthy();
     expect((await getSession(token))?.lockedAt).toBeInstanceOf(Date);
+  });
+});
+
+describe('dashboard savings count', () => {
+  it('shows the live account count derived from listAccounts for the session actor', async () => {
+    await seed(db);
+    const response = await login(
+      jsonLoginRequest({ email: DEMO_EMAIL, password: DEMO_PASSWORD }),
+    );
+    cookieStore.set(
+      SESSION_COOKIE_NAME,
+      response.cookies.get(SESSION_COOKIE_NAME)!.value,
+    );
+
+    const [branch] = await db.select().from(branches).where(eq(branches.code, 'KA'));
+    const [tenant] = await db.select().from(society);
+    const [member] = await db
+      .insert(members)
+      .values({
+        branchId: branch!.id,
+        // seed() already created KA-000001; keep this fixture independent of it.
+        memberNo: 'KA-000099',
+        name: 'Savings member',
+        enrollDate: '2026-01-01',
+        mobile: '9876543210',
+      })
+      .returning();
+    const [scheme] = await db
+      .insert(savingSchemes)
+      .values({
+        societyId: tenant!.id,
+        branchId: branch!.id,
+        code: 'REG',
+        name: 'Regular',
+        rateBps: 500,
+      })
+      .returning();
+    await db.insert(savingAccounts).values([
+      {
+        branchId: branch!.id,
+        memberId: member!.id,
+        schemeId: scheme!.id,
+        accountNo: 'KA-000099',
+        status: 'active',
+        balancePaise: 0n,
+        openedOn: '2026-01-01',
+      },
+      {
+        branchId: branch!.id,
+        memberId: member!.id,
+        schemeId: scheme!.id,
+        accountNo: 'KA-000100',
+        status: 'active',
+        balancePaise: 0n,
+        openedOn: '2026-01-01',
+      },
+    ]);
+
+    const html = renderToStaticMarkup(await HomePage());
+    expect(html).toContain('data-testid="dashboard-savings-account-count"');
+    expect(html).toMatch(/data-testid="dashboard-savings-account-count"[^>]*>2</);
   });
 });

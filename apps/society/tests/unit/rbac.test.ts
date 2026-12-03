@@ -37,7 +37,12 @@ import {
   refreshAccess,
   scopedBranches,
 } from '../../src/lib/rbac/guards';
-import { ALL_PERMISSIONS, PERMISSIONS } from '../../src/lib/rbac/permissions';
+import {
+  ALL_PERMISSIONS,
+  DEFAULT_ROLE_PERMISSIONS,
+  PERMISSIONS,
+} from '../../src/lib/rbac/permissions';
+import { assertTxAccess } from '../../src/lib/rbac/tx-access';
 import { createTestDb } from '../helpers/db';
 
 let closeDb: () => Promise<void>;
@@ -119,8 +124,52 @@ describe('permission catalog', () => {
       'rules.verify',
       'audit.view',
       'import.run',
+      'savings.view',
+      'savings.open',
+      'savings.transact',
+      'savings.reverse',
     ]);
     expect(ALL_PERMISSIONS).toHaveLength(Object.values(PERMISSIONS).length);
+  });
+
+  it('exposes the savings permission keys with their exact values', () => {
+    expect({
+      SAVINGS_VIEW: PERMISSIONS.SAVINGS_VIEW,
+      SAVINGS_OPEN: PERMISSIONS.SAVINGS_OPEN,
+      SAVINGS_TRANSACT: PERMISSIONS.SAVINGS_TRANSACT,
+      SAVINGS_REVERSE: PERMISSIONS.SAVINGS_REVERSE,
+    }).toEqual({
+      SAVINGS_VIEW: 'savings.view',
+      SAVINGS_OPEN: 'savings.open',
+      SAVINGS_TRANSACT: 'savings.transact',
+      SAVINGS_REVERSE: 'savings.reverse',
+    });
+  });
+});
+
+describe('savings permission defaults', () => {
+  function savingsGrants(roleName: string): string[] {
+    return [...(DEFAULT_ROLE_PERMISSIONS[roleName] ?? [])]
+      .filter((permission) => permission.startsWith('savings.'))
+      .sort();
+  }
+
+  it('gives admin every savings permission and each other role exactly its savings grants', () => {
+    expect(DEFAULT_ROLE_PERMISSIONS.admin).toEqual(ALL_PERMISSIONS);
+    expect(savingsGrants('admin')).toEqual([
+      'savings.open',
+      'savings.reverse',
+      'savings.transact',
+      'savings.view',
+    ]);
+    expect(savingsGrants('manager')).toEqual(['savings.open', 'savings.transact', 'savings.view']);
+    expect(savingsGrants('accountant')).toEqual([
+      'savings.open',
+      'savings.transact',
+      'savings.view',
+    ]);
+    expect(savingsGrants('collector')).toEqual(['savings.transact', 'savings.view']);
+    expect(savingsGrants('viewer')).toEqual(['savings.view']);
   });
 });
 
@@ -246,5 +295,72 @@ describe('branch scoping', () => {
 
     expect(scopedBranches(user)).toEqual([]);
     expect(() => assertBranchAccess(user, branchId)).toThrow(ForbiddenError);
+  });
+});
+
+describe('transaction-local authorization', () => {
+  it('reads grants and branch links from the supplied handle, and fails closed after revocation', async () => {
+    const { roleId, user } = await createUserWithRole('collector');
+    await grantPermissions(roleId, [PERMISSIONS.SAVINGS_TRANSACT]);
+    const allowed = await createBranch('KA');
+    const denied = await createBranch('MH');
+    await db.insert(userBranches).values({ userId: user.id, branchId: allowed });
+
+    await expect(
+      assertTxAccess(db, user.id, PERMISSIONS.SAVINGS_TRANSACT, allowed),
+    ).resolves.toBeUndefined();
+    await expect(
+      assertTxAccess(db, user.id, PERMISSIONS.SAVINGS_TRANSACT, denied),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+
+    await db.delete(userBranches).where(eq(userBranches.userId, user.id));
+    await expect(
+      assertTxAccess(db, user.id, PERMISSIONS.SAVINGS_TRANSACT, allowed),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+
+    await db.insert(userBranches).values({ userId: user.id, branchId: allowed });
+    await db.delete(rolePermissions).where(eq(rolePermissions.roleId, roleId));
+    await expect(
+      assertTxAccess(db, user.id, PERMISSIONS.SAVINGS_TRANSACT, allowed),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+  });
+
+  it('fails closed for an inactive actor and once the configured matrix has no matching grant', async () => {
+    const { roleId, user } = await createUserWithRole('collector');
+    const branchId = await createBranch('KA');
+    await db.insert(userBranches).values({ userId: user.id, branchId });
+    await grantPermissions(roleId, [PERMISSIONS.MEMBER_VIEW]);
+
+    await expect(
+      assertTxAccess(db, user.id, PERMISSIONS.SAVINGS_TRANSACT, branchId),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+
+    await db.update(users).set({ isActive: false }).where(eq(users.id, user.id));
+    await expect(
+      assertTxAccess(db, user.id, PERMISSIONS.MEMBER_VIEW, branchId),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+  });
+
+  it('keeps admin branch scope unrestricted but still requires an explicit grant once configured', async () => {
+    const { roleId, user } = await createUserWithRole('admin');
+    await grantPermissions(roleId, [PERMISSIONS.SAVINGS_TRANSACT]);
+
+    await expect(
+      assertTxAccess(db, user.id, PERMISSIONS.SAVINGS_TRANSACT, randomUUID()),
+    ).resolves.toBeUndefined();
+    await expect(
+      assertTxAccess(db, user.id, PERMISSIONS.MEMBER_VIEW, randomUUID()),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+  });
+
+  it('uses bootstrap defaults only while the permission catalog is empty', async () => {
+    const { user } = await createUserWithRole('collector');
+    const branchId = await createBranch('KA');
+    await db.insert(userBranches).values({ userId: user.id, branchId });
+
+    await expect(
+      assertTxAccess(db, user.id, PERMISSIONS.SAVINGS_TRANSACT, branchId),
+    ).resolves.toBeUndefined();
+    expect(await db.select().from(permissions)).toHaveLength(0);
   });
 });

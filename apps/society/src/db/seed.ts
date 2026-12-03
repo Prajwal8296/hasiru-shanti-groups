@@ -1,10 +1,11 @@
 import { and, eq, inArray } from 'drizzle-orm';
 import { hashPassword, verifyPassword } from '../lib/auth/password';
 import { formatMemberNo } from '../lib/ids';
-import { DEFAULT_ROLE_PERMISSIONS } from '../lib/rbac/permissions';
+import { ALL_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS } from '../lib/rbac/permissions';
 import { getDb, type Db } from './client';
 import {
   branches,
+  ledgerAccounts,
   members,
   permissions,
   rolePermissions,
@@ -19,7 +20,10 @@ const ROLE_NAMES = ['admin', 'manager', 'accountant', 'collector', 'viewer'] as 
 /** Idempotently write the permission catalog and every seeded role's grants. */
 async function seedPermissionMatrix(db: Db): Promise<void> {
   const keys = [
-    ...new Set(ROLE_NAMES.flatMap((name) => [...(DEFAULT_ROLE_PERMISSIONS[name] ?? [])])),
+    ...new Set([
+      ...ALL_PERMISSIONS,
+      ...ROLE_NAMES.flatMap((name) => [...(DEFAULT_ROLE_PERMISSIONS[name] ?? [])]),
+    ]),
   ];
   for (const key of keys) {
     await db.insert(permissions).values({ key }).onConflictDoNothing();
@@ -43,6 +47,26 @@ async function seedPermissionMatrix(db: Db): Promise<void> {
       await db
         .insert(rolePermissions)
         .values({ roleId: role.id, permissionId })
+        .onConflictDoNothing();
+    }
+  }
+}
+
+/**
+ * Idempotently create the two savings posting accounts for every branch.
+ * The codes are fixed because later savings services resolve them by
+ * `(branchId, code)`; the unique (branch_id, code) index makes re-seeding safe.
+ */
+async function seedSavingsLedgerAccounts(db: Db): Promise<void> {
+  const allBranches = await db.select({ id: branches.id }).from(branches);
+  for (const branch of allBranches) {
+    for (const account of [
+      { code: 'CASH', name: 'Cash', type: 'asset' },
+      { code: 'SAVINGS_LIABILITY', name: 'Member savings liability', type: 'liability' },
+    ]) {
+      await db
+        .insert(ledgerAccounts)
+        .values({ branchId: branch.id, ...account })
         .onConflictDoNothing();
     }
   }
@@ -145,6 +169,8 @@ export async function seed(
       })
       .onConflictDoNothing();
   }
+
+  await seedSavingsLedgerAccounts(db);
 }
 
 /**

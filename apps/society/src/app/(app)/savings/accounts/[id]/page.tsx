@@ -1,0 +1,331 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { revalidatePath } from 'next/cache';
+import { redirect } from 'next/navigation';
+import { Button } from '../../../../../components/ui/button';
+import { Card, CardDescription, CardTitle } from '../../../../../components/ui/card';
+import { FormField } from '../../../../../components/ui/form-field';
+import { Input } from '../../../../../components/ui/input';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeaderCell,
+  TableRow,
+} from '../../../../../components/ui/table';
+import { getMember } from '../../../../../lib/members/service';
+import { displayToPaise, formatPaise } from '../../../../../lib/money';
+import { assertPermission, hasPermission } from '../../../../../lib/rbac/guards';
+import { PERMISSIONS } from '../../../../../lib/rbac/permissions';
+import {
+  deposit,
+  getAccount,
+  listTransactionReversals,
+  listTransactions,
+  reverseSavingTransaction,
+  savingTransactionSchema,
+  withdraw,
+} from '../../../../../lib/savings/service';
+
+export const metadata: Metadata = { title: 'Savings account details' };
+
+type PageProps = {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{
+    error?: string | string[];
+    posted?: string | string[];
+    reversed?: string | string[];
+  }>;
+};
+
+function first(value: string | string[] | undefined): string | undefined {
+  return Array.isArray(value) ? value[0] : value;
+}
+
+function rupees(paise: bigint): string {
+  return `₹${formatPaise(paise)}`;
+}
+
+function typeLabel(type: string): string {
+  return type.slice(0, 1).toUpperCase() + type.slice(1);
+}
+
+export default async function SavingsAccountDetailPage({ params, searchParams }: PageProps) {
+  const user = await assertPermission(PERMISSIONS.SAVINGS_VIEW);
+  const { id } = await params;
+  const account = await getAccount(id, user.id);
+  const [member, transactions, reversals] = await Promise.all([
+    getMember(account.memberId, user.id, PERMISSIONS.SAVINGS_VIEW),
+    listTransactions(account.id, user.id),
+    listTransactionReversals(account.id, user.id),
+  ]);
+  const query = await searchParams;
+  const error = first(query.error);
+  const posted = first(query.posted);
+  const reversed = first(query.reversed);
+  const canTransact = hasPermission(user, PERMISSIONS.SAVINGS_TRANSACT);
+  const canReverse = hasPermission(user, PERMISSIONS.SAVINGS_REVERSE);
+  // Captured as plain strings so the Server Actions stay serializable and can
+  // refuse a transaction id that is not part of this account.
+  const transactionIds = transactions.map((row) => row.id);
+  const detailPath = `/savings/accounts/${account.id}`;
+
+  function parsePost(formData: FormData) {
+    const amount = formData.get('amount');
+    const memo = formData.get('memo');
+    let paise: bigint;
+    try {
+      paise = displayToPaise(typeof amount === 'string' ? amount : '');
+    } catch {
+      return null;
+    }
+    return savingTransactionSchema.safeParse({
+      accountId: account.id,
+      paise,
+      memo: typeof memo === 'string' && memo.trim() ? memo.trim() : undefined,
+    });
+  }
+
+  async function postMoney(kind: 'deposit' | 'withdrawal', formData: FormData) {
+    const actor = await assertPermission(PERMISSIONS.SAVINGS_TRANSACT);
+    const parsed = parsePost(formData);
+    if (!parsed || !parsed.success) {
+      redirect(`${detailPath}?error=amount`);
+    }
+    try {
+      if (kind === 'deposit') {
+        await deposit(parsed.data, actor.id);
+      } else {
+        await withdraw(parsed.data, actor.id);
+      }
+    } catch {
+      redirect(`${detailPath}?error=post`);
+    }
+    revalidatePath(detailPath);
+    revalidatePath('/savings/accounts');
+    redirect(`${detailPath}?posted=${kind}`);
+  }
+
+  async function depositAction(formData: FormData) {
+    'use server';
+    await postMoney('deposit', formData);
+  }
+
+  async function withdrawAction(formData: FormData) {
+    'use server';
+    await postMoney('withdrawal', formData);
+  }
+
+  async function reverseAction(formData: FormData) {
+    'use server';
+    const actor = await assertPermission(PERMISSIONS.SAVINGS_REVERSE);
+    const transactionId = formData.get('transactionId');
+    const reason = formData.get('reason');
+    if (typeof transactionId !== 'string' || !transactionIds.includes(transactionId)) {
+      redirect(`${detailPath}?error=reverse`);
+    }
+    try {
+      await reverseSavingTransaction(transactionId, typeof reason === 'string' ? reason : '', actor.id);
+    } catch {
+      redirect(`${detailPath}?error=reverse`);
+    }
+    revalidatePath(detailPath);
+    redirect(`${detailPath}?reversed=1`);
+  }
+
+  const errorMessage =
+    error === 'amount'
+      ? 'Enter an amount in rupees with at most two decimal places.'
+      : error === 'post'
+        ? 'The transaction was not posted. Check the balance, status and rules gate.'
+        : error === 'reverse'
+          ? 'The transaction could not be reversed. It may already have been reversed, or the reason was missing.'
+          : undefined;
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
+          Savings account {account.accountNo}
+        </h1>
+        <p className="mt-1 text-sm text-slate-600">
+          {member.memberNo} — {member.name}. Balances are stored as integer paise and shown in rupees.
+        </p>
+      </div>
+
+      {errorMessage ? (
+        <p role="alert" className="rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-800">
+          {errorMessage}
+        </p>
+      ) : null}
+      {posted ? (
+        <p role="status" className="rounded-md border border-green-300 bg-green-50 p-3 text-sm text-green-800">
+          {posted === 'withdrawal' ? 'Withdrawal posted.' : 'Deposit posted.'}
+        </p>
+      ) : null}
+      {reversed ? (
+        <p role="status" className="rounded-md border border-green-300 bg-green-50 p-3 text-sm text-green-800">
+          Transaction reversed. The original record was kept and a correction was appended.
+        </p>
+      ) : null}
+
+      <Card>
+        <CardTitle>Account balance</CardTitle>
+        <CardDescription>Current balance after all posted movements and reversals.</CardDescription>
+        <dl className="mt-4 grid gap-x-8 gap-y-4 sm:grid-cols-2">
+          <div className="border-b border-slate-100 pb-3">
+            <dt className="text-xs font-semibold uppercase tracking-wide text-slate-600">Balance</dt>
+            <dd className="mt-1 text-2xl font-semibold tabular-nums text-slate-900">
+              {rupees(account.balancePaise)}
+            </dd>
+          </div>
+          <div className="border-b border-slate-100 pb-3">
+            <dt className="text-xs font-semibold uppercase tracking-wide text-slate-600">Status</dt>
+            <dd className="mt-1 text-sm text-slate-900">{account.status}</dd>
+          </div>
+          <div className="border-b border-slate-100 pb-3">
+            <dt className="text-xs font-semibold uppercase tracking-wide text-slate-600">Opened on</dt>
+            <dd className="mt-1 text-sm text-slate-900">{account.openedOn}</dd>
+          </div>
+          <div className="border-b border-slate-100 pb-3">
+            <dt className="text-xs font-semibold uppercase tracking-wide text-slate-600">Account no.</dt>
+            <dd className="mt-1 font-mono text-sm text-slate-900">{account.accountNo}</dd>
+          </div>
+        </dl>
+      </Card>
+
+      {canTransact && account.status === 'active' ? (
+        <div className="grid gap-6 md:grid-cols-2">
+          <Card>
+            <CardTitle>Deposit</CardTitle>
+            <CardDescription>Post cash into this account.</CardDescription>
+            <form action={depositAction} className="mt-4 grid gap-4">
+              <FormField id="deposit-amount" label="Amount (₹)" required hint="Rupees with at most two decimals.">
+                <Input
+                  id="deposit-amount"
+                  name="amount"
+                  type="text"
+                  inputMode="decimal"
+                  required
+                  maxLength={12}
+                  pattern="\d+(\.\d{1,2})?"
+                  placeholder="0.00"
+                  aria-describedby="deposit-amount-hint"
+                />
+              </FormField>
+              <FormField id="deposit-memo" label="Memo">
+                <Input id="deposit-memo" name="memo" type="text" maxLength={500} autoComplete="off" />
+              </FormField>
+              <div>
+                <Button type="submit">Post deposit</Button>
+              </div>
+            </form>
+          </Card>
+          <Card>
+            <CardTitle>Withdraw</CardTitle>
+            <CardDescription>Post cash out of this account, up to its balance.</CardDescription>
+            <form action={withdrawAction} className="mt-4 grid gap-4">
+              <FormField id="withdraw-amount" label="Amount (₹)" required hint="Rupees with at most two decimals.">
+                <Input
+                  id="withdraw-amount"
+                  name="amount"
+                  type="text"
+                  inputMode="decimal"
+                  required
+                  maxLength={12}
+                  pattern="\d+(\.\d{1,2})?"
+                  placeholder="0.00"
+                  aria-describedby="withdraw-amount-hint"
+                />
+              </FormField>
+              <FormField id="withdraw-memo" label="Memo">
+                <Input id="withdraw-memo" name="memo" type="text" maxLength={500} autoComplete="off" />
+              </FormField>
+              <div>
+                <Button type="submit">Post withdrawal</Button>
+              </div>
+            </form>
+          </Card>
+        </div>
+      ) : null}
+
+      <Card>
+        <CardTitle>Transactions</CardTitle>
+        <CardDescription>
+          {transactions.length === 0
+            ? 'No money has moved on this account yet.'
+            : `${transactions.length} posted row${transactions.length === 1 ? '' : 's'}. Corrections are appended, never edited.`}
+        </CardDescription>
+        <div className="mt-4">
+          <Table caption={`Transactions for savings account ${account.accountNo}`}>
+            <TableHead>
+              <TableRow>
+                <TableHeaderCell>Date</TableHeaderCell>
+                <TableHeaderCell>Type</TableHeaderCell>
+                <TableHeaderCell>Amount</TableHeaderCell>
+                <TableHeaderCell>Voucher</TableHeaderCell>
+                <TableHeaderCell>Action</TableHeaderCell>
+              </TableRow>
+            </TableHead>
+            <TableBody>
+              {transactions.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={5}>No transactions recorded.</TableCell>
+                </TableRow>
+              ) : (
+                transactions.map((row) => {
+                  const correctionOf = reversals[row.voucherId];
+                  const alreadyReversed = Boolean(correctionOf);
+                  return (
+                    <TableRow key={row.id}>
+                      <TableCell className="whitespace-nowrap tabular-nums">
+                        {row.createdAt.toISOString().slice(0, 16).replace('T', ' ')}
+                      </TableCell>
+                      <TableCell>{typeLabel(row.type)}</TableCell>
+                      <TableCell className="whitespace-nowrap tabular-nums">{rupees(row.paise)}</TableCell>
+                      <TableCell className="font-mono text-xs" title={row.voucherId}>
+                        {row.voucherId.slice(0, 8)}
+                      </TableCell>
+                      <TableCell>
+                        {row.type === 'reversal' ? (
+                          <span className="text-slate-600">Correction</span>
+                        ) : alreadyReversed ? (
+                          <span className="text-slate-600">Reversed</span>
+                        ) : canReverse ? (
+                          <form action={reverseAction} className="flex flex-wrap items-end gap-2">
+                            <input type="hidden" name="transactionId" value={row.id} />
+                            <FormField id={`reason-${row.id}`} label="Reason" className="min-w-40">
+                              <Input
+                                id={`reason-${row.id}`}
+                                name="reason"
+                                type="text"
+                                required
+                                maxLength={500}
+                                autoComplete="off"
+                                placeholder="Why reverse?"
+                              />
+                            </FormField>
+                            <Button type="submit" variant="secondary" size="sm">
+                              Reverse
+                            </Button>
+                          </form>
+                        ) : (
+                          <span className="text-slate-600">—</span>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  );
+                })
+              )}
+            </TableBody>
+          </Table>
+        </div>
+      </Card>
+
+      <Link href="/savings/accounts" className="text-sm text-brand-700 underline underline-offset-2">
+        Back to savings accounts
+      </Link>
+    </div>
+  );
+}

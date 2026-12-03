@@ -23,6 +23,10 @@ export const PERMISSIONS = {
   RULES_VERIFY: 'rules.verify',
   AUDIT_VIEW: 'audit.view',
   IMPORT_RUN: 'import.run',
+  SAVINGS_VIEW: 'savings.view',
+  SAVINGS_OPEN: 'savings.open',
+  SAVINGS_TRANSACT: 'savings.transact',
+  SAVINGS_REVERSE: 'savings.reverse',
 } as const;
 
 export type Permission = (typeof PERMISSIONS)[keyof typeof PERMISSIONS];
@@ -55,6 +59,9 @@ export const DEFAULT_ROLE_PERMISSIONS: Readonly<Record<string, readonly Permissi
     PERMISSIONS.RULES_VERIFY,
     PERMISSIONS.AUDIT_VIEW,
     PERMISSIONS.IMPORT_RUN,
+    PERMISSIONS.SAVINGS_VIEW,
+    PERMISSIONS.SAVINGS_OPEN,
+    PERMISSIONS.SAVINGS_TRANSACT,
   ],
   accountant: [
     PERMISSIONS.MEMBER_VIEW,
@@ -66,6 +73,9 @@ export const DEFAULT_ROLE_PERMISSIONS: Readonly<Record<string, readonly Permissi
     PERMISSIONS.RULES_VERIFY,
     PERMISSIONS.AUDIT_VIEW,
     PERMISSIONS.IMPORT_RUN,
+    PERMISSIONS.SAVINGS_VIEW,
+    PERMISSIONS.SAVINGS_OPEN,
+    PERMISSIONS.SAVINGS_TRANSACT,
   ],
   collector: [
     PERMISSIONS.MEMBER_VIEW,
@@ -73,12 +83,15 @@ export const DEFAULT_ROLE_PERMISSIONS: Readonly<Record<string, readonly Permissi
     PERMISSIONS.MEMBER_EDIT,
     PERMISSIONS.BRANCH_VIEW,
     PERMISSIONS.LEDGER_VIEW,
+    PERMISSIONS.SAVINGS_VIEW,
+    PERMISSIONS.SAVINGS_TRANSACT,
   ],
   viewer: [
     PERMISSIONS.MEMBER_VIEW,
     PERMISSIONS.BRANCH_VIEW,
     PERMISSIONS.LEDGER_VIEW,
     PERMISSIONS.AUDIT_VIEW,
+    PERMISSIONS.SAVINGS_VIEW,
   ],
 };
 
