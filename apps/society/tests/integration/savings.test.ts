@@ -21,6 +21,7 @@ import {
   vouchers,
 } from '../../src/db';
 import { formatMemberNo } from '../../src/lib/ids';
+import { postEntriesInTx } from '../../src/lib/ledger/service';
 import { ForbiddenError, invalidatePermissionCache } from '../../src/lib/rbac/guards';
 import { PERMISSIONS } from '../../src/lib/rbac/permissions';
 import { RulesNotVerifiedError } from '../../src/lib/rules/gate';
@@ -44,6 +45,12 @@ import { createTestDb } from '../helpers/db';
 vi.mock('../../src/lib/ids', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/lib/ids')>();
   return { ...actual, formatMemberNo: vi.fn(actual.formatMemberNo) };
+});
+
+/** Spy on the posting seam so a test can close the account mid-transaction. */
+vi.mock('../../src/lib/ledger/service', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/lib/ledger/service')>();
+  return { ...actual, postEntriesInTx: vi.fn(actual.postEntriesInTx) };
 });
 
 let closeDb: () => Promise<void>;
@@ -767,6 +774,42 @@ describe('deposit', () => {
       AccountClosedError,
     );
     expect(await moneyRowCounts()).toEqual(ZERO_MONEY_ROWS);
+  });
+
+  it('rolls back the post when the account is closed after the read, before the balance write', async () => {
+    const actorId = await createTransactor();
+    const account = await insertAccount(karnataka, 'KA-000001');
+    await verifyRules(karnataka);
+    await insertPostingAccounts(karnataka);
+
+    const seam = vi.mocked(postEntriesInTx);
+    const realPost = seam.getMockImplementation();
+    if (!realPost) {
+      throw new Error('Posting seam has no default implementation');
+    }
+    seam.mockImplementationOnce(async (tx, input) => {
+      // Simulate a concurrent close landing between the account read and the
+      // balance UPDATE. The hook writes through tx so it is visible to UPDATE.
+      await tx
+        .update(savingAccounts)
+        .set({ status: 'closed' })
+        .where(eq(savingAccounts.id, account.id));
+      return realPost(tx, input);
+    });
+
+    await expect(deposit({ accountId: account.id, paise: 500n }, actorId)).rejects.toBeInstanceOf(
+      AccountClosedError,
+    );
+    seam.mockClear();
+
+    expect(await moneyRowCounts()).toEqual(ZERO_MONEY_ROWS);
+    const [after] = await db
+      .select()
+      .from(savingAccounts)
+      .where(eq(savingAccounts.id, account.id));
+    expect(after!.balancePaise).toBe(0n);
+    // The whole outer transaction, including the simulated close, rolled back.
+    expect(after!.status).toBe('active');
   });
 });
 

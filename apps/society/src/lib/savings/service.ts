@@ -547,13 +547,14 @@ async function moveMoney(
   actorId: string,
   type: MoneyMovement,
 ): Promise<{ transactionId: string; balancePaise: bigint }> {
-  const data = savingTransactionSchema.parse(input);
   // Refresh grants before opening the transaction. PGlite runs queries from
   // the shared connection serially, so a cache refresh issued while the
   // transaction holds its advisory lock would deadlock against itself.
   const actor = await authorizeActor(actorId, PERMISSIONS.SAVINGS_TRANSACT);
 
   return db.transaction(async (tx) => {
+    // Every binding validation lives inside the same transaction as the writes.
+    const data = savingTransactionSchema.parse(input);
     const [account] = await tx
       .select()
       .from(savingAccounts)
@@ -622,6 +623,13 @@ async function moveMoney(
       throw new Error('Saving transaction insert did not return a row');
     }
 
+    // Re-check status at write time: the account read above is a snapshot and
+    // a close can land between that read and this UPDATE. A zero-row update
+    // rolls back the voucher, transaction row and audit written above.
+    const predicates = [eq(savingAccounts.id, account.id), eq(savingAccounts.status, 'active')];
+    if (type === 'withdrawal') {
+      predicates.push(gte(savingAccounts.balancePaise, data.paise));
+    }
     const [updated] = await tx
       .update(savingAccounts)
       .set({
@@ -631,15 +639,22 @@ async function moveMoney(
             : sql`${savingAccounts.balancePaise} - ${data.paise}`,
         updatedAt: new Date(),
       })
-      .where(
-        type === 'withdrawal'
-          ? and(eq(savingAccounts.id, account.id), gte(savingAccounts.balancePaise, data.paise))
-          : eq(savingAccounts.id, account.id),
-      )
+      .where(and(...predicates))
       .returning({ balancePaise: savingAccounts.balancePaise });
     if (!updated) {
+      const [current] = await tx
+        .select({ status: savingAccounts.status, balancePaise: savingAccounts.balancePaise })
+        .from(savingAccounts)
+        .where(eq(savingAccounts.id, account.id))
+        .limit(1);
+      if (!current) {
+        throw new Error(`Saving account not found: ${account.id}`);
+      }
+      if (current.status !== 'active') {
+        throw new AccountClosedError(account.accountNo);
+      }
       // A concurrent withdrawal took the balance between the read and update.
-      throw new InsufficientBalanceError(account.accountNo, account.balancePaise, data.paise);
+      throw new InsufficientBalanceError(account.accountNo, current.balancePaise, data.paise);
     }
 
     await appendAudit(
