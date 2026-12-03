@@ -21,12 +21,14 @@ import {
 import {
   createMinor,
   form15Schema,
+  InsufficientSharesError,
   issueShareCertificate,
   listForm15Records,
   listMinors,
   listShareCertificates,
   listShareHoldings,
   listShareTransfers,
+  memberShareBalanceInTx,
   minorSchema,
   recordForm15,
   recordShareHolding,
@@ -144,7 +146,13 @@ describe('input validation', () => {
         memberId: randomUUID(),
         shares: 0,
         faceValuePaise: '100',
-        amountPaise: '100',
+      }).success,
+    ).toBe(false);
+    expect(
+      shareHoldingSchema.safeParse({
+        memberId: randomUUID(),
+        shares: 1,
+        faceValuePaise: '0',
       }).success,
     ).toBe(false);
     expect(
@@ -240,12 +248,12 @@ describe('share holdings', () => {
     const outside = await insertMember(maharashtra, 'MH-000001', 'Sunita Rao');
     const adminId = await createActor(await createRole('admin', [VIEW, CREATE]), []);
     await recordShareHolding(
-      { memberId: outside.id, shares: 2, faceValuePaise: '10000', amountPaise: '20000' },
+      { memberId: outside.id, shares: 2, faceValuePaise: '10000' },
       adminId,
     );
 
     const created = await recordShareHolding(
-      { memberId: member.id, shares: 5, faceValuePaise: 10000n, amountPaise: 50000n },
+      { memberId: member.id, shares: 5, faceValuePaise: 10000n },
       actorId,
     );
     expect(created).toMatchObject({
@@ -277,13 +285,34 @@ describe('share holdings', () => {
       memberId: outside.id,
       shares: 1,
       faceValuePaise: '100',
-      amountPaise: '100',
     };
     await expect(recordShareHolding(input, actorId)).rejects.toBeInstanceOf(ForbiddenError);
     const inside = await insertMember(karnataka, 'KA-000001', 'Inside');
     await expect(recordShareHolding({ ...input, memberId: inside.id }, viewerId)).rejects
       .toBeInstanceOf(ForbiddenError);
     expect(await db.select().from(shareHoldings)).toHaveLength(0);
+  });
+
+  it('computes the amount from shares and face value instead of accepting it', async () => {
+    const actorId = await createWriter();
+    const member = await insertMember(karnataka, 'KA-000001', 'Anita Rao');
+
+    const parsed = shareHoldingSchema.safeParse({
+      memberId: member.id,
+      shares: 10,
+      faceValuePaise: '1000',
+      amountPaise: '1',
+    } as unknown as Record<string, unknown>);
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data).not.toHaveProperty('amountPaise');
+    }
+
+    const created = await recordShareHolding(
+      { memberId: member.id, shares: 10, faceValuePaise: 1000n },
+      actorId,
+    );
+    expect(created.amountPaise).toBe(10000n);
   });
 });
 
@@ -300,6 +329,10 @@ describe('share certificates', () => {
   it('issues a certificate for a member and lists it with branch scoping', async () => {
     const actorId = await createWriter();
     const member = await insertMember(karnataka, 'KA-000001', 'Anita Rao');
+    await recordShareHolding(
+      { memberId: member.id, shares: 5, faceValuePaise: 10000n },
+      actorId,
+    );
     const created = await issueShareCertificate(
       { memberId: member.id, certificateNo: 'CERT-0001', shares: 5 },
       actorId,
@@ -315,8 +348,8 @@ describe('share certificates', () => {
       'CERT-0001',
     ]);
     const logs = await db.select().from(auditLogs);
-    expect(logs).toHaveLength(1);
-    expect(logs[0]).toMatchObject({
+    expect(logs).toHaveLength(2);
+    expect(logs[1]).toMatchObject({
       actorId,
       branchId: karnataka,
       action: 'share_certificate.issue',
@@ -335,6 +368,10 @@ describe('share certificates', () => {
   it('rejects a duplicate certificate number at the database level', async () => {
     const actorId = await createWriter();
     const member = await insertMember(karnataka, 'KA-000001', 'Anita Rao');
+    await recordShareHolding(
+      { memberId: member.id, shares: 5, faceValuePaise: 10000n },
+      actorId,
+    );
     await issueShareCertificate(
       { memberId: member.id, certificateNo: 'CERT-0001', shares: 5 },
       actorId,
@@ -357,6 +394,23 @@ describe('share certificates', () => {
     ).rejects.toThrow();
     expect(await db.select().from(shareCertificates)).toHaveLength(1);
   });
+
+  it('rejects a certificate above the member share balance without writing', async () => {
+    const actorId = await createWriter();
+    const member = await insertMember(karnataka, 'KA-000001', 'Anita Rao');
+    await recordShareHolding(
+      { memberId: member.id, shares: 5, faceValuePaise: 10000n },
+      actorId,
+    );
+
+    await expect(
+      issueShareCertificate(
+        { memberId: member.id, certificateNo: 'CERT-TOO-BIG', shares: 6 },
+        actorId,
+      ),
+    ).rejects.toBeInstanceOf(InsufficientSharesError);
+    expect(await db.select().from(shareCertificates)).toHaveLength(0);
+  });
 });
 
 describe('share transfers', () => {
@@ -364,6 +418,10 @@ describe('share transfers', () => {
     const actorId = await createWriter();
     const from = await insertMember(karnataka, 'KA-000001', 'Anita Rao');
     const to = await insertMember(karnataka, 'KA-000002', 'Ramesh Kumar');
+    await recordShareHolding(
+      { memberId: from.id, shares: 10, faceValuePaise: 10000n },
+      actorId,
+    );
 
     const created = await recordShareTransfer(
       { fromMemberId: from.id, toMemberId: to.id, shares: 3, reason: 'Gift' },
@@ -378,8 +436,8 @@ describe('share transfers', () => {
     });
     expect((await listShareTransfers(actorId))[0]!.id).toBe(created.id);
     const logs = await db.select().from(auditLogs);
-    expect(logs).toHaveLength(1);
-    expect(logs[0]).toMatchObject({
+    expect(logs).toHaveLength(2);
+    expect(logs[1]).toMatchObject({
       actorId,
       branchId: karnataka,
       action: 'share_transfer.record',
@@ -400,6 +458,10 @@ describe('share transfers', () => {
     const actorId = await createWriter();
     const from = await insertMember(karnataka, 'KA-000001', 'Anita Rao');
     const to = await insertMember(karnataka, 'KA-000002', 'Ramesh Kumar');
+    await recordShareHolding(
+      { memberId: from.id, shares: 3, faceValuePaise: 10000n },
+      actorId,
+    );
     const created = await recordShareTransfer(
       { fromMemberId: from.id, toMemberId: to.id, shares: 3, reason: 'Gift' },
       actorId,
@@ -427,7 +489,36 @@ describe('share transfers', () => {
       shares: 3,
       reason: 'Gift',
     });
-    expect(await db.select().from(auditLogs)).toHaveLength(1);
+    expect(await db.select().from(auditLogs)).toHaveLength(2);
+  });
+
+  it('refuses a transfer above the transferor balance and allows the exact balance', async () => {
+    const actorId = await createWriter();
+    const from = await insertMember(karnataka, 'KA-000001', 'Anita Rao');
+    const to = await insertMember(karnataka, 'KA-000002', 'Ramesh Kumar');
+    await recordShareHolding(
+      { memberId: from.id, shares: 10, faceValuePaise: 10000n },
+      actorId,
+    );
+    const auditAfterHolding = await db.select().from(auditLogs);
+
+    await expect(
+      recordShareTransfer(
+        { fromMemberId: from.id, toMemberId: to.id, shares: 11 },
+        actorId,
+      ),
+    ).rejects.toBeInstanceOf(InsufficientSharesError);
+    expect(await db.select().from(shareTransfers)).toHaveLength(0);
+    expect(await db.select().from(auditLogs)).toHaveLength(auditAfterHolding.length);
+    expect(await memberShareBalanceInTx(db, from.id)).toBe(10);
+
+    const created = await recordShareTransfer(
+      { fromMemberId: from.id, toMemberId: to.id, shares: 10 },
+      actorId,
+    );
+    expect(created.shares).toBe(10);
+    expect(await memberShareBalanceInTx(db, from.id)).toBe(0);
+    expect(await memberShareBalanceInTx(db, to.id)).toBe(10);
   });
 });
 

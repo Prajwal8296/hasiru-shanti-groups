@@ -15,6 +15,7 @@ import {
   TableRow,
 } from '../../../components/ui/table';
 import {
+  InsufficientSharesError,
   issueShareCertificate,
   listShareCertificates,
   shareCertificateSchema,
@@ -52,7 +53,10 @@ export default async function ShareCertificatesPage({ searchParams }: PageProps)
     }
     try {
       await issueShareCertificate(parsed.data, actor.id);
-    } catch {
+    } catch (error) {
+      if (error instanceof InsufficientSharesError) {
+        redirect('/share-certificates?error=shares');
+      }
       redirect('/share-certificates?error=create');
     }
     revalidatePath('/share-certificates');
@@ -77,7 +81,9 @@ export default async function ShareCertificatesPage({ searchParams }: PageProps)
         <p role="alert" className="rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-800">
           {error === 'invalid'
             ? 'Check the member, certificate number and share count before saving.'
-            : 'The certificate could not be issued. Its number may already be in use.'}
+            : error === 'shares'
+              ? 'That member does not hold enough shares for this certificate.'
+              : 'The certificate could not be issued. Its number may already be in use.'}
         </p>
       ) : null}
 

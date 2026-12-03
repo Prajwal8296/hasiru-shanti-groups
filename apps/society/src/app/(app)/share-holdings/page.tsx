@@ -15,6 +15,7 @@ import {
   TableRow,
 } from '../../../components/ui/table';
 import {
+  InsufficientSharesError,
   listShareHoldings,
   listShareTransfers,
   recordShareHolding,
@@ -69,7 +70,6 @@ export default async function ShareHoldingsPage({ searchParams }: PageProps) {
       memberId: formData.get('memberId'),
       shares: Number(formData.get('shares')),
       faceValuePaise: paise(formData, 'faceValue'),
-      amountPaise: paise(formData, 'amount'),
     });
     if (!parsed.success) {
       redirect('/share-holdings?error=invalid');
@@ -97,7 +97,10 @@ export default async function ShareHoldingsPage({ searchParams }: PageProps) {
     }
     try {
       await recordShareTransfer(parsed.data, actor.id);
-    } catch {
+    } catch (error) {
+      if (error instanceof InsufficientSharesError) {
+        redirect('/share-holdings?error=shares');
+      }
       redirect('/share-holdings?error=create-transfer');
     }
     revalidatePath('/share-holdings');
@@ -117,9 +120,11 @@ export default async function ShareHoldingsPage({ searchParams }: PageProps) {
         ? 'Choose two different members and a positive share count.'
         : error === 'create'
           ? 'The share holding could not be recorded.'
-          : error === 'create-transfer'
-            ? 'The share transfer could not be recorded.'
-            : undefined;
+          : error === 'shares'
+            ? 'That member does not hold enough shares for this transfer.'
+            : error === 'create-transfer'
+              ? 'The share transfer could not be recorded.'
+              : undefined;
 
   return (
     <div className="space-y-6">
@@ -145,7 +150,9 @@ export default async function ShareHoldingsPage({ searchParams }: PageProps) {
         <>
           <Card>
             <CardTitle>Record a share holding</CardTitle>
-            <CardDescription>Amounts are entered in rupees and stored as integer paise.</CardDescription>
+            <CardDescription>
+              Enter the face value per share; the total amount is computed as shares × face value and stored as integer paise.
+            </CardDescription>
             <form action={holdingAction} className="mt-4 grid gap-4 sm:grid-cols-2">
               <FormField id="holding-member" label="Member" required>
                 <Select id="holding-member" name="memberId" required defaultValue="" disabled={members.rows.length === 0}>
@@ -160,9 +167,6 @@ export default async function ShareHoldingsPage({ searchParams }: PageProps) {
               </FormField>
               <FormField id="holding-face-value" label="Face value per share (₹)" required>
                 <Input id="holding-face-value" name="faceValue" inputMode="decimal" placeholder="10.00" required />
-              </FormField>
-              <FormField id="holding-amount" label="Total amount (₹)" required>
-                <Input id="holding-amount" name="amount" inputMode="decimal" placeholder="50.00" required />
               </FormField>
               <div className="sm:col-span-2">
                 <Button type="submit" disabled={members.rows.length === 0}>Record holding</Button>

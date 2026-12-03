@@ -1,12 +1,14 @@
-import { asc, eq, inArray } from 'drizzle-orm';
+import { asc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   db,
   form15Records,
+  members,
   minors,
   shareCertificates,
   shareHoldings,
   shareTransfers,
+  type Db,
 } from '../../db';
 import { appendAudit } from '../audit';
 import { isUniqueViolation } from '../db/errors';
@@ -43,8 +45,7 @@ export const minorSchema = z.object({
 export const shareHoldingSchema = z.object({
   memberId: z.uuid(),
   shares: z.number().int().positive('Shares must be a positive whole number'),
-  faceValuePaise: paiseSchema,
-  amountPaise: paiseSchema,
+  faceValuePaise: paiseSchema.refine((value) => value > 0n, 'Face value must be positive'),
 });
 
 export const shareCertificateSchema = z.object({
@@ -86,6 +87,13 @@ export class DuplicateCertificateNoError extends Error {
   constructor(certificateNo: string) {
     super(`Certificate number already exists: ${certificateNo}`);
     this.name = 'DuplicateCertificateNoError';
+  }
+}
+
+export class InsufficientSharesError extends Error {
+  constructor(memberId: string, available: number, requested: number) {
+    super(`Member holds ${available} shares; ${requested} requested: ${memberId}`);
+    this.name = 'InsufficientSharesError';
   }
 }
 
@@ -208,6 +216,28 @@ export async function createMinor(input: CreateMinorInput, actorId: string): Pro
   });
 }
 
+/** Shares a member currently holds: allotments minus transfers out plus transfers in. */
+export async function memberShareBalanceInTx(tx: Db, memberId: string): Promise<number> {
+  const [held] = await tx
+    .select({ total: sql<string>`coalesce(sum(${shareHoldings.shares}), 0)` })
+    .from(shareHoldings)
+    .where(eq(shareHoldings.memberId, memberId));
+  const [transferredOut] = await tx
+    .select({ total: sql<string>`coalesce(sum(${shareTransfers.shares}), 0)` })
+    .from(shareTransfers)
+    .where(eq(shareTransfers.fromMemberId, memberId));
+  const [transferredIn] = await tx
+    .select({ total: sql<string>`coalesce(sum(${shareTransfers.shares}), 0)` })
+    .from(shareTransfers)
+    .where(eq(shareTransfers.toMemberId, memberId));
+
+  return (
+    Number(held?.total ?? 0) -
+    Number(transferredOut?.total ?? 0) +
+    Number(transferredIn?.total ?? 0)
+  );
+}
+
 export async function recordShareHolding(
   input: RecordShareHoldingInput,
   actorId: string,
@@ -215,6 +245,7 @@ export async function recordShareHolding(
   const data = shareHoldingSchema.parse(input);
   const member = await linkedMember(data.memberId, actorId, PERMISSIONS.MEMBER_CREATE);
   const actor = await authorizeActor(actorId, PERMISSIONS.MEMBER_CREATE);
+  const amountPaise = BigInt(data.shares) * data.faceValuePaise;
 
   return db.transaction(async (tx) => {
     const [created] = await tx
@@ -224,7 +255,7 @@ export async function recordShareHolding(
         memberId: member.id,
         shares: data.shares,
         faceValuePaise: data.faceValuePaise,
-        amountPaise: data.amountPaise,
+        amountPaise,
       })
       .returning();
     if (!created) {
@@ -260,6 +291,11 @@ export async function issueShareCertificate(
   const actor = await authorizeActor(actorId, PERMISSIONS.MEMBER_CREATE);
 
   return db.transaction(async (tx) => {
+    const available = await memberShareBalanceInTx(tx, member.id);
+    if (data.shares > available) {
+      throw new InsufficientSharesError(member.id, available, data.shares);
+    }
+
     const [duplicate] = await tx
       .select({ id: shareCertificates.id })
       .from(shareCertificates)
@@ -325,6 +361,19 @@ export async function recordShareTransfer(
   const actor = await authorizeActor(actorId, PERMISSIONS.MEMBER_CREATE);
 
   return db.transaction(async (tx) => {
+    const [locked] = await tx
+      .select({ id: members.id })
+      .from(members)
+      .where(eq(members.id, from.id))
+      .for('update');
+    if (!locked) {
+      throw new Error(`Member not found: ${from.id}`);
+    }
+    const available = await memberShareBalanceInTx(tx, from.id);
+    if (data.shares > available) {
+      throw new InsufficientSharesError(from.id, available, data.shares);
+    }
+
     const [created] = await tx
       .insert(shareTransfers)
       .values({
