@@ -12,10 +12,13 @@ import {
 } from '../../db';
 import { appendAudit } from '../audit';
 import { isUniqueViolation } from '../db/errors';
+import { ensureLedgerAccountInTx, postEntriesInTx } from '../ledger/service';
 import { getMember } from '../members/service';
 import { authorizeActor, scopedBranchIds } from '../rbac/authorize';
 import { assertBranchAccess } from '../rbac/guards';
 import { PERMISSIONS, type Permission } from '../rbac/permissions';
+import { assertTxAccess } from '../rbac/tx-access';
+import { assertRulesVerifiedInTx } from '../rules/gate';
 
 /**
  * Minors, share records and Form 15 declarations are append-only: the service
@@ -34,6 +37,14 @@ const paiseSchema = z
   ])
   .transform((value) => BigInt(value));
 const optionalPaiseSchema = paiseSchema.nullish().transform((value) => value ?? null);
+
+/** Fixed ledger accounts for a cash share purchase; seeded per branch. */
+const CASH_ACCOUNT = { code: 'CASH', name: 'Cash', type: 'asset' } as const;
+const SHARE_CAPITAL_ACCOUNT = {
+  code: 'SHARE_CAPITAL',
+  name: 'Member share capital',
+  type: 'equity',
+} as const;
 
 export const minorSchema = z.object({
   memberId: z.uuid(),
@@ -248,6 +259,27 @@ export async function recordShareHolding(
   const amountPaise = BigInt(data.shares) * data.faceValuePaise;
 
   return db.transaction(async (tx) => {
+    // A cash share purchase moves money: re-authorize from the transaction's
+    // rows, pass the branch go-live gate, then post the voucher before the
+    // holding row so the register and the books reconcile.
+    await assertTxAccess(tx, actor.id, PERMISSIONS.MEMBER_CREATE, member.branchId);
+    await assertRulesVerifiedInTx(tx, member.branchId);
+    const cash = await ensureLedgerAccountInTx(tx, member.branchId, CASH_ACCOUNT);
+    const shareCapital = await ensureLedgerAccountInTx(
+      tx,
+      member.branchId,
+      SHARE_CAPITAL_ACCOUNT,
+    );
+    const { voucherId } = await postEntriesInTx(tx, {
+      branchId: member.branchId,
+      memo: `Share purchase ${member.memberNo}: ${data.shares} share(s)`.slice(0, 500),
+      actorId: actor.id,
+      entries: [
+        { accountId: cash.id, direction: 'debit', paise: amountPaise },
+        { accountId: shareCapital.id, direction: 'credit', paise: amountPaise },
+      ],
+    });
+
     const [created] = await tx
       .insert(shareHoldings)
       .values({
@@ -256,6 +288,7 @@ export async function recordShareHolding(
         shares: data.shares,
         faceValuePaise: data.faceValuePaise,
         amountPaise,
+        voucherId,
       })
       .returning();
     if (!created) {
@@ -274,6 +307,7 @@ export async function recordShareHolding(
           shares: created.shares,
           faceValuePaise: paiseString(created.faceValuePaise),
           amountPaise: paiseString(created.amountPaise),
+          voucherId,
         },
       },
       tx,

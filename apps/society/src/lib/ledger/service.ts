@@ -149,6 +149,59 @@ export async function createLedgerAccount(
   });
 }
 
+export type LedgerAccountSpec = {
+  code: string;
+  name: string;
+  type: 'asset' | 'liability' | 'equity' | 'income' | 'expense';
+};
+
+/**
+ * Resolve a fixed posting account for a branch using the caller's transaction.
+ * Seed creates the well-known accounts for branches that existed at startup; a
+ * branch created later is ensured here, inside the posting transaction, so the
+ * unique (branch, code) index is the only backstop needed against a concurrent
+ * first post. Inactive accounts fail closed rather than silently reposting.
+ */
+export async function ensureLedgerAccountInTx(
+  tx: Db,
+  branchId: string,
+  spec: LedgerAccountSpec,
+): Promise<{ id: string; isActive: boolean }> {
+  const where = and(eq(ledgerAccounts.branchId, branchId), eq(ledgerAccounts.code, spec.code));
+  let [account] = await tx
+    .select({ id: ledgerAccounts.id, isActive: ledgerAccounts.isActive })
+    .from(ledgerAccounts)
+    .where(where)
+    .limit(1);
+  if (!account) {
+    try {
+      [account] = await tx
+        .insert(ledgerAccounts)
+        .values({ branchId, ...spec })
+        .onConflictDoNothing()
+        .returning({ id: ledgerAccounts.id, isActive: ledgerAccounts.isActive });
+    } catch (error) {
+      if (!isUniqueViolation(error)) {
+        throw error;
+      }
+    }
+    if (!account) {
+      [account] = await tx
+        .select({ id: ledgerAccounts.id, isActive: ledgerAccounts.isActive })
+        .from(ledgerAccounts)
+        .where(where)
+        .limit(1);
+    }
+  }
+  if (!account) {
+    throw new Error(`Ledger account not found: ${spec.code}`);
+  }
+  if (!account.isActive) {
+    throw new Error(`Ledger account is inactive: ${spec.code}`);
+  }
+  return account;
+}
+
 /** Read-only, branch-scoped chart of accounts. */
 export async function listLedgerAccounts(actorId: string): Promise<LedgerAccount[]> {
   const actor = await authorizeActor(actorId, PERMISSIONS.LEDGER_VIEW);

@@ -35,6 +35,7 @@ const orderedMigrations = [
   '0007_kyc_view.sql',
   '0008_rule_config_branch_idx.sql',
   '0009_savings_hardening.sql',
+  '0010_share_capital.sql',
 ];
 
 mocks.connect.mockImplementation(async () => mocks);

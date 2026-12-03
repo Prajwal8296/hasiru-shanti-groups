@@ -71,6 +71,9 @@ Run these in order on the target database, from `apps/society`:
       `PII_ENCRYPTION_KEY`; never reuse the development fallback for either.
 - [ ] `pnpm db:migrate` — apply the ordered migrations. A fresh database has
       **zero users** until the next step.
+- [ ] Historical or imported share holdings must be loaded with an
+      opening-balance voucher, not the share-purchase form: the form records a
+      cash purchase (debits `CASH`, credits `SHARE_CAPITAL`).
 - [ ] `SEED_USER_PASSWORD='<strong password>' pnpm db:seed` — the CLI refuses a
       non-empty database and refuses the default `ChangeMe123!` password outside
       development/test. It creates the society, the `KA` branch, the five roles,

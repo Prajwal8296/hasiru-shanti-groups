@@ -435,6 +435,7 @@ describe('foundation schema migration', () => {
       ).toEqual([
         { branchId: seededBranch!.id, code: 'CASH', type: 'asset' },
         { branchId: seededBranch!.id, code: 'SAVINGS_LIABILITY', type: 'liability' },
+        { branchId: seededBranch!.id, code: 'SHARE_CAPITAL', type: 'equity' },
       ]);
 
       // A second seed must be idempotent and cover branches added after bootstrap.
@@ -445,14 +446,14 @@ describe('foundation schema migration', () => {
       const allBranches = await db.select().from(branches);
       const allAccounts = await db.select().from(ledgerAccounts);
       expect(allBranches).toHaveLength(2);
-      expect(allAccounts).toHaveLength(4);
+      expect(allAccounts).toHaveLength(6);
       for (const branch of allBranches) {
         expect(
           allAccounts
             .filter((account) => account.branchId === branch.id)
             .map((account) => account.code)
             .sort(),
-        ).toEqual(['CASH', 'SAVINGS_LIABILITY']);
+        ).toEqual(['CASH', 'SAVINGS_LIABILITY', 'SHARE_CAPITAL']);
       }
     } finally {
       await close();

@@ -18,6 +18,7 @@ import { appendAudit } from '../audit';
 import { isUniqueViolation, uniqueViolationConstraint } from '../db/errors';
 import { formatMemberNo } from '../ids';
 import {
+  ensureLedgerAccountInTx,
   postEntriesInTx,
   reverseVoucherInTx,
   VoucherAlreadyReversedError,
@@ -65,10 +66,12 @@ export type SavingTransactionInput = z.input<typeof savingTransactionSchema>;
 /** Exact ledger codes seeded per branch; later branches are ensured on first post. */
 const CASH_CODE = 'CASH';
 const SAVINGS_LIABILITY_CODE = 'SAVINGS_LIABILITY';
-const POSTING_ACCOUNTS = [
-  { code: CASH_CODE, name: 'Cash', type: 'asset' },
-  { code: SAVINGS_LIABILITY_CODE, name: 'Member savings liability', type: 'liability' },
-] as const;
+const CASH_ACCOUNT = { code: CASH_CODE, name: 'Cash', type: 'asset' } as const;
+const SAVINGS_LIABILITY_ACCOUNT = {
+  code: SAVINGS_LIABILITY_CODE,
+  name: 'Member savings liability',
+  type: 'liability',
+} as const;
 
 export class InsufficientBalanceError extends Error {
   readonly balancePaise: bigint;
@@ -526,43 +529,9 @@ async function ensurePostingAccounts(
   tx: Db,
   branchId: string,
 ): Promise<{ cashId: string; liabilityId: string }> {
-  const ids = new Map<string, string>();
-  for (const spec of POSTING_ACCOUNTS) {
-    const where = and(eq(ledgerAccounts.branchId, branchId), eq(ledgerAccounts.code, spec.code));
-    let [account] = await tx
-      .select({ id: ledgerAccounts.id, isActive: ledgerAccounts.isActive })
-      .from(ledgerAccounts)
-      .where(where)
-      .limit(1);
-    if (!account) {
-      try {
-        [account] = await tx
-          .insert(ledgerAccounts)
-          .values({ branchId, ...spec })
-          .onConflictDoNothing()
-          .returning({ id: ledgerAccounts.id, isActive: ledgerAccounts.isActive });
-      } catch (error) {
-        if (!isUniqueViolation(error)) {
-          throw error;
-        }
-      }
-      if (!account) {
-        [account] = await tx
-          .select({ id: ledgerAccounts.id, isActive: ledgerAccounts.isActive })
-          .from(ledgerAccounts)
-          .where(where)
-          .limit(1);
-      }
-    }
-    if (!account) {
-      throw new Error(`Ledger account not found: ${spec.code}`);
-    }
-    if (!account.isActive) {
-      throw new Error(`Ledger account is inactive: ${spec.code}`);
-    }
-    ids.set(spec.code, account.id);
-  }
-  return { cashId: ids.get(CASH_CODE)!, liabilityId: ids.get(SAVINGS_LIABILITY_CODE)! };
+  const cash = await ensureLedgerAccountInTx(tx, branchId, CASH_ACCOUNT);
+  const liability = await ensureLedgerAccountInTx(tx, branchId, SAVINGS_LIABILITY_ACCOUNT);
+  return { cashId: cash.id, liabilityId: liability.id };
 }
 
 /**

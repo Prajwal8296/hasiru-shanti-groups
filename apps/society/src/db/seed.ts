@@ -54,16 +54,17 @@ async function seedPermissionMatrix(db: Db): Promise<void> {
 }
 
 /**
- * Idempotently create the two savings posting accounts for every branch.
- * The codes are fixed because later savings services resolve them by
+ * Idempotently create the fixed posting accounts for every branch. The codes
+ * are fixed because the savings and holdings services resolve them by
  * `(branchId, code)`; the unique (branch_id, code) index makes re-seeding safe.
  */
-async function seedSavingsLedgerAccounts(db: Db): Promise<void> {
+async function seedLedgerAccounts(db: Db): Promise<void> {
   const allBranches = await db.select({ id: branches.id }).from(branches);
   for (const branch of allBranches) {
     for (const account of [
       { code: 'CASH', name: 'Cash', type: 'asset' },
       { code: 'SAVINGS_LIABILITY', name: 'Member savings liability', type: 'liability' },
+      { code: 'SHARE_CAPITAL', name: 'Member share capital', type: 'equity' },
     ]) {
       await db
         .insert(ledgerAccounts)
@@ -171,7 +172,7 @@ export async function seed(
       .onConflictDoNothing();
   }
 
-  await seedSavingsLedgerAccounts(db);
+  await seedLedgerAccounts(db);
 }
 
 /**
