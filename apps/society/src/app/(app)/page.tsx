@@ -3,35 +3,53 @@ import { Card, CardDescription, CardTitle } from '../../components/ui/card';
 import { requireUser } from '../../lib/auth/require-user';
 import { listBranches } from '../../lib/branches/service';
 import { listMembers } from '../../lib/members/service';
-import { hasPermission, PERMISSIONS, scopedBranches } from '../../lib/rbac/guards';
-import { getRules } from '../../lib/rules/gate';
+import {
+  ForbiddenError,
+  hasPermission,
+  PERMISSIONS,
+  scopedBranches,
+} from '../../lib/rbac/guards';
+import { listRuleStatuses } from '../../lib/rules/gate';
 import { listAccounts } from '../../lib/savings/service';
 
 export const metadata: Metadata = { title: 'Dashboard' };
 
 export default async function HomePage() {
   const user = await requireUser();
+  const scope = scopedBranches(user);
 
   // The services re-authorize and apply branch scope on every call. A user
   // without a read grant sees no number instead of breaking the whole page.
-  const [memberCount, branchCount, savingsAccountCount, rules] = await Promise.all([
+  const [memberCount, branchList, savingsAccountCount] = await Promise.all([
     hasPermission(user, PERMISSIONS.MEMBER_VIEW)
       ? listMembers({ page: 1 }, user.id).then(({ total }) => total)
       : Promise.resolve(null),
     hasPermission(user, PERMISSIONS.BRANCH_VIEW)
-      ? listBranches(user.id).then((branches) => branches.length)
+      ? listBranches(user.id).catch((error: unknown) => {
+          if (error instanceof ForbiddenError) {
+            return [];
+          }
+          throw error;
+        })
       : Promise.resolve(null),
     hasPermission(user, PERMISSIONS.SAVINGS_VIEW)
       ? listAccounts({ page: 1 }, user.id).then(({ total }) => total)
       : Promise.resolve(null),
-    getRules(),
   ]);
-  // The enforced gate is branch-aware: only the branch whose rules were
-  // verified may post. Show that, not a global "money moves anywhere" flag.
-  const scope = scopedBranches(user);
-  const verified =
-    rules?.verifiedAt != null &&
-    (scope.includes('*') || scope.includes(rules.branchId));
+
+  // Admins see every branch; everyone else sees only the branches they are
+  // assigned to. Rule verification is per branch, so the dashboard reports the
+  // status of exactly the branches this actor can reach.
+  const branchIds = scope.includes('*') ? (branchList ?? []).map((branch) => branch.id) : scope;
+  const statuses = await listRuleStatuses(branchIds);
+  const total = statuses.length;
+  const verifiedStatuses = statuses.filter((status) => status.verified);
+  const verifiedCount = verifiedStatuses.length;
+  const branchCodes = new Map((branchList ?? []).map((branch) => [branch.id, branch.code]));
+  const verifiedCodes = verifiedStatuses.map(
+    (status) => branchCodes.get(status.branchId) ?? status.branchId,
+  );
+  const branchCount = branchList ? branchList.length : null;
 
   return (
     <div className="space-y-6">
@@ -73,10 +91,14 @@ export default async function HomePage() {
       </dl>
 
       <Card>
-        <CardTitle>{verified ? 'Rules verified' : 'Rules not verified'}</CardTitle>
+        <CardTitle>
+          {total === 0 || verifiedCount === 0
+            ? 'Rules not verified'
+            : `Rules verified for ${verifiedCount} of ${total} branch${total === 1 ? '' : 'es'}`}
+        </CardTitle>
         <CardDescription>
-          {verified
-            ? 'Money movement is enabled only for the branch whose rules were verified. Saving rules disables it again.'
+          {verifiedCount > 0
+            ? `Money movement is enabled for ${verifiedCodes.join(', ')}. Saving rules disables it again.`
             : 'Money movement stays disabled until the financial rules are configured and verified.'}
         </CardDescription>
       </Card>

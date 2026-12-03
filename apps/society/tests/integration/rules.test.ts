@@ -24,6 +24,7 @@ vi.mock('next/navigation', () => ({
   },
 }));
 
+import HomePage from '../../src/app/(app)/page';
 import RulesPage from '../../src/app/(app)/settings/rules/page';
 import {
   auditLogs,
@@ -126,10 +127,10 @@ beforeEach(async () => {
   maharashtra = mh!.id;
 
   writerId = await createActor(await createRole('manager', [CONFIGURE]), [karnataka]);
-  verifierId = await createActor(await createRole('accountant', [VERIFY]), [
-    karnataka,
-    maharashtra,
-  ]);
+  verifierId = await createActor(
+    await createRole('accountant', [VERIFY, PERMISSIONS.BRANCH_VIEW]),
+    [karnataka, maharashtra],
+  );
   viewerId = await createActor(await createRole('viewer', []), [karnataka]);
   otherBranchWriterId = await createActor(await createRole('other-manager', [CONFIGURE]), [
     maharashtra,
@@ -148,11 +149,15 @@ async function loadRulesPage(actorId: string): Promise<ReactElement> {
   return RulesPage({ searchParams: Promise.resolve({}) });
 }
 
-/** Locate the form action wired to the "Verify rules" button and bind a branch. */
-function findVerifyAction(node: ReactNode): (() => Promise<void>) | undefined {
+/** Locate the form action wired to a branch's Verify button and bind a branch. */
+function findVerifyAction(
+  node: ReactNode,
+  label: string,
+  branchId: string,
+): (() => Promise<void>) | undefined {
   if (Array.isArray(node)) {
     for (const child of node) {
-      const found = findVerifyAction(child);
+      const found = findVerifyAction(child, label, branchId);
       if (found) {
         return found;
       }
@@ -164,16 +169,16 @@ function findVerifyAction(node: ReactNode): (() => Promise<void>) | undefined {
   }
   const props = node.props as { action?: unknown; children?: ReactNode };
   if (node.type === 'form' && typeof props.action === 'function') {
-    if (renderToStaticMarkup(props.children as ReactNode).includes('Verify rules')) {
+    if (renderToStaticMarkup(props.children as ReactNode).includes(label)) {
       const action = props.action as (formData: FormData) => Promise<void>;
       return () => {
         const formData = new FormData();
-        formData.set('branchId', karnataka);
+        formData.set('branchId', branchId);
         return action(formData);
       };
     }
   }
-  return findVerifyAction(props.children);
+  return findVerifyAction(props.children, label, branchId);
 }
 
 describe('financial-rule verification gate', () => {
@@ -369,15 +374,52 @@ describe('settings/rules page access', () => {
     expect(html).toContain(
       'Money movement is disabled until the financial rules are configured and verified.',
     );
-    const verifyButton = html.match(/<button[^>]*>Verify rules<\/button>/)?.[0] ?? '';
+    const verifyButton = html.match(/<button[^>]*>Verify KA rules<\/button>/)?.[0] ?? '';
     expect(verifyButton).not.toMatch(/\sdisabled(?:=""|\s|>)/);
     expect(html).not.toContain('name="savingsRateBps"');
-    expect(findVerifyAction(tree)).toBeTypeOf('function');
+    expect(findVerifyAction(tree, 'Verify KA rules', karnataka)).toBeTypeOf('function');
+  });
+
+  it('shows one card per branch with its own save, verify and verified state', async () => {
+    await saveRules({ ...validRules, branchId: karnataka }, writerId);
+    await verifyRules(verifierId, karnataka);
+    await saveRules({ branchId: maharashtra, savingsRateBps: 700 }, otherBranchWriterId);
+
+    const html = renderToStaticMarkup(await loadRulesPage(verifierId));
+
+    expect(html).toContain('data-testid="rules-branch-KA"');
+    expect(html).toContain('data-testid="rules-branch-MH"');
+    expect(html).toContain('Verify KA rules');
+    expect(html).toContain('Verify MH rules');
+    expect(html).toContain('Verified ');
+    expect(html).toContain('Saved but not verified.');
+    expect(html).toContain('Rules verified for 1 of 2 branches');
+
+    // A verifier cannot configure, so prove the per-branch save controls are
+    // uniquely namespaced from a configure-capable render.
+    const writerHtml = renderToStaticMarkup(await loadRulesPage(writerId));
+    expect(writerHtml).toContain(`id="rules-${karnataka}-savings"`);
+  });
+
+  it('reports per-branch verification on the dashboard', async () => {
+    await saveRules({ ...validRules, branchId: karnataka }, writerId);
+    await verifyRules(verifierId, karnataka);
+    await saveRules({ branchId: maharashtra, savingsRateBps: 700 }, otherBranchWriterId);
+    cookieStore.set(SESSION_COOKIE_NAME, (await createSession(verifierId)).token);
+
+    const html = renderToStaticMarkup(await HomePage());
+
+    expect(html).toContain('Rules verified for 1 of 2 branches');
+    expect(html).toContain('KA');
   });
 
   it('keeps the Verify action guarded when a configure-only actor invokes it', async () => {
     await saveRules({ ...validRules, branchId: karnataka }, writerId);
-    const verifyAction = findVerifyAction(await loadRulesPage(verifierId));
+    const verifyAction = findVerifyAction(
+      await loadRulesPage(verifierId),
+      'Verify KA rules',
+      karnataka,
+    );
     expect(verifyAction).toBeTypeOf('function');
 
     cookieStore.set(SESSION_COOKIE_NAME, (await createSession(writerId)).token);
