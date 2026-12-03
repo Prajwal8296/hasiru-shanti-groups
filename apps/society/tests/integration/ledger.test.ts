@@ -451,7 +451,7 @@ describe('go-live gate on balance changes', () => {
 
     await expect(postEntries(balancedInput(karnataka, cash.id, capital.id), posterId)).rejects
       .toBeInstanceOf(RulesNotVerifiedError);
-    await verifyRules(actorId);
+    await verifyRules(actorId, karnataka);
     await expect(
       postEntries(balancedInput(karnataka, cash.id, capital.id), posterId),
     ).resolves.toMatchObject({ voucherId: expect.any(String) });

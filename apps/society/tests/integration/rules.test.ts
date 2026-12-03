@@ -41,6 +41,7 @@ import {
 import {
   assertRulesVerified,
   getRules,
+  listRuleStatuses,
   RulesNotVerifiedError,
   saveRules,
   verifyRules,
@@ -147,7 +148,7 @@ async function loadRulesPage(actorId: string): Promise<ReactElement> {
   return RulesPage({ searchParams: Promise.resolve({}) });
 }
 
-/** Locate the form action wired to the "Verify rules" button. */
+/** Locate the form action wired to the "Verify rules" button and bind a branch. */
 function findVerifyAction(node: ReactNode): (() => Promise<void>) | undefined {
   if (Array.isArray(node)) {
     for (const child of node) {
@@ -164,7 +165,12 @@ function findVerifyAction(node: ReactNode): (() => Promise<void>) | undefined {
   const props = node.props as { action?: unknown; children?: ReactNode };
   if (node.type === 'form' && typeof props.action === 'function') {
     if (renderToStaticMarkup(props.children as ReactNode).includes('Verify rules')) {
-      return props.action as () => Promise<void>;
+      const action = props.action as (formData: FormData) => Promise<void>;
+      return () => {
+        const formData = new FormData();
+        formData.set('branchId', karnataka);
+        return action(formData);
+      };
     }
   }
   return findVerifyAction(props.children);
@@ -175,7 +181,7 @@ describe('financial-rule verification gate', () => {
     expect(await db.select().from(ruleConfigs)).toEqual([]);
     expect(await db.select().from(ruleVerifications)).toEqual([]);
     expect(await getRules()).toBeNull();
-    await expect(assertRulesVerified()).rejects.toBeInstanceOf(RulesNotVerifiedError);
+    await expect(assertRulesVerified(karnataka)).rejects.toBeInstanceOf(RulesNotVerifiedError);
   });
 
   it('stays closed after saving until verifyRules is called, then opens', async () => {
@@ -191,11 +197,11 @@ describe('financial-rule verification gate', () => {
       verifiedBy: null,
     });
     expect(await getRules()).toMatchObject({ id: saved.id });
-    await expect(assertRulesVerified()).rejects.toBeInstanceOf(RulesNotVerifiedError);
+    await expect(assertRulesVerified(karnataka)).rejects.toBeInstanceOf(RulesNotVerifiedError);
 
-    await verifyRules(verifierId);
+    await verifyRules(verifierId, karnataka);
 
-    await expect(assertRulesVerified()).resolves.toBeUndefined();
+    await expect(assertRulesVerified(karnataka)).resolves.toBeUndefined();
     expect(await getRules()).toMatchObject({
       id: saved.id,
       verifiedBy: verifierId,
@@ -210,25 +216,63 @@ describe('financial-rule verification gate', () => {
     });
   });
 
-  it('closes the gate again after any later save, even from another branch', async () => {
+  it('keeps verification per branch: saving one branch never closes another', async () => {
+    // 1. Verifying KA leaves MH closed.
     const first = await saveRules({ ...validRules, branchId: karnataka }, writerId);
-    await verifyRules(verifierId);
-    await expect(assertRulesVerified()).resolves.toBeUndefined();
+    await verifyRules(verifierId, karnataka);
+    await expect(assertRulesVerified(karnataka)).resolves.toBeUndefined();
+    await expect(assertRulesVerified(maharashtra)).rejects.toBeInstanceOf(RulesNotVerifiedError);
 
+    // 2. Saving MH leaves KA verified and MH closed.
     const second = await saveRules(
       { branchId: maharashtra, savingsRateBps: 700 },
       otherBranchWriterId,
     );
-
     expect(second.id).not.toBe(first.id);
-    expect(await getRules()).toMatchObject({ id: second.id, verifiedAt: null });
-    await expect(assertRulesVerified()).rejects.toBeInstanceOf(RulesNotVerifiedError);
-    expect(await db.select().from(ruleVerifications)).toHaveLength(1);
+    await expect(assertRulesVerified(karnataka)).resolves.toBeUndefined();
+    await expect(assertRulesVerified(maharashtra)).rejects.toBeInstanceOf(RulesNotVerifiedError);
 
-    await verifyRules(verifierId);
-    await expect(assertRulesVerified()).resolves.toBeUndefined();
+    // 3. Each branch reads its own latest config.
+    expect(await getRules(karnataka)).toMatchObject({
+      id: first.id,
+      verifiedAt: expect.any(Date),
+    });
+    expect(await getRules(maharashtra)).toMatchObject({ id: second.id, verifiedAt: null });
+
+    // 4. Saving KA again closes KA only; verifying KA reopens KA only.
+    await saveRules({ branchId: karnataka, savingsRateBps: 650 }, writerId);
+    await expect(assertRulesVerified(karnataka)).rejects.toBeInstanceOf(RulesNotVerifiedError);
+    await expect(assertRulesVerified(maharashtra)).rejects.toBeInstanceOf(RulesNotVerifiedError);
+
+    await verifyRules(verifierId, karnataka);
+    await expect(assertRulesVerified(karnataka)).resolves.toBeUndefined();
+    await expect(assertRulesVerified(maharashtra)).rejects.toBeInstanceOf(RulesNotVerifiedError);
+
+    // 5. Only the two KA verifications were recorded.
     expect(await db.select().from(ruleVerifications)).toHaveLength(2);
-    expect(await db.select().from(auditLogs)).toHaveLength(4);
+  });
+
+  it('reports the latest config and verification state for each requested branch', async () => {
+    const ka = await saveRules({ ...validRules, branchId: karnataka }, writerId);
+    await verifyRules(verifierId, karnataka);
+    const mh = await saveRules({ branchId: maharashtra, savingsRateBps: 700 }, otherBranchWriterId);
+    const unknown = randomUUID();
+
+    expect(await listRuleStatuses([karnataka, maharashtra, unknown])).toEqual([
+      { branchId: karnataka, config: expect.objectContaining({ id: ka.id }), verified: true },
+      { branchId: maharashtra, config: expect.objectContaining({ id: mh.id }), verified: false },
+      { branchId: unknown, config: null, verified: false },
+    ]);
+    expect(await listRuleStatuses([])).toEqual([]);
+  });
+
+  it('gates on the requested branch, not the globally newest config', async () => {
+    // Only MH is configured and verified; the newest global config is MH.
+    await saveRules({ branchId: maharashtra, savingsRateBps: 700 }, otherBranchWriterId);
+    await verifyRules(verifierId, maharashtra);
+
+    await expect(assertRulesVerified(maharashtra)).resolves.toBeUndefined();
+    await expect(assertRulesVerified(karnataka)).rejects.toBeInstanceOf(RulesNotVerifiedError);
   });
 
   it('rejects rates above 10000 basis points and non-digit jsonb amounts', async () => {
@@ -258,7 +302,7 @@ describe('financial-rule verification gate', () => {
 
     expect(await db.select().from(ruleConfigs)).toEqual([]);
     expect(await getRules()).toBeNull();
-    await expect(assertRulesVerified()).rejects.toBeInstanceOf(RulesNotVerifiedError);
+    await expect(assertRulesVerified(karnataka)).rejects.toBeInstanceOf(RulesNotVerifiedError);
   });
 
   it('normalizes numeric and bigint inputs to the digit strings the database requires', async () => {
@@ -292,10 +336,10 @@ describe('financial-rule verification gate', () => {
 
     const saved = await saveRules({ ...validRules, branchId: karnataka }, writerId);
     expect(saved).toBeTruthy();
-    await expect(verifyRules(viewerId)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(verifyRules(viewerId, karnataka)).rejects.toBeInstanceOf(ForbiddenError);
     // Configuring and verifying are separate grants.
-    await expect(verifyRules(writerId)).rejects.toBeInstanceOf(ForbiddenError);
-    await expect(verifyRules(verifierId)).resolves.toBeUndefined();
+    await expect(verifyRules(writerId, karnataka)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(verifyRules(verifierId, karnataka)).resolves.toBeUndefined();
 
     const logs = await db.select().from(auditLogs);
     expect(logs.map((log) => log.action)).toEqual(['rules.save', 'rules.verify']);

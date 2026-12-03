@@ -1,4 +1,4 @@
-import { and, desc, eq, isNotNull, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import {
   branches,
   db,
@@ -30,17 +30,26 @@ export class RulesNotFoundError extends Error {
 }
 
 /**
- * The most recently saved config. Saves clear verification on every other
- * config in the same transaction, so the latest row is the only one that can
- * open the gate. Ties are broken deterministically by id.
+ * The most recently saved config, optionally for one branch. Saves clear
+ * verification only for the branch they touch, so each branch's latest row is
+ * the one that can open that branch's gate. Ties are broken deterministically
+ * by id.
  */
-async function latestConfig(tx: Db = db): Promise<RuleConfig | undefined> {
-  const [config] = await tx
-    .select()
-    .from(ruleConfigs)
-    .orderBy(desc(ruleConfigs.updatedAt), desc(ruleConfigs.createdAt), desc(ruleConfigs.id))
-    .limit(1);
-  return config;
+async function latestConfig(tx: Db = db, branchId?: string): Promise<RuleConfig | undefined> {
+  const rows =
+    branchId === undefined
+      ? await tx
+          .select()
+          .from(ruleConfigs)
+          .orderBy(desc(ruleConfigs.updatedAt), desc(ruleConfigs.createdAt), desc(ruleConfigs.id))
+          .limit(1)
+      : await tx
+          .select()
+          .from(ruleConfigs)
+          .where(eq(ruleConfigs.branchId, branchId))
+          .orderBy(desc(ruleConfigs.updatedAt), desc(ruleConfigs.createdAt), desc(ruleConfigs.id))
+          .limit(1);
+  return rows[0];
 }
 
 /** Fixed advisory-lock key serializes saves and verification across sessions. */
@@ -48,25 +57,51 @@ async function lockRules(tx: Db): Promise<void> {
   await tx.execute(sql`SELECT pg_advisory_xact_lock(742913)`);
 }
 
-/** Latest saved rules, or null on a fresh database. No actor needed: the gate itself uses it. */
-export async function getRules(): Promise<RuleConfig | null> {
-  return (await latestConfig()) ?? null;
+/** Latest saved rules for a branch, or the global latest when omitted. */
+export async function getRules(branchId?: string): Promise<RuleConfig | null> {
+  return (await latestConfig(db, branchId)) ?? null;
+}
+
+export type BranchRuleStatus = {
+  branchId: string;
+  config: RuleConfig | null;
+  verified: boolean;
+};
+
+/**
+ * Latest config and verification state for each requested branch, in the same
+ * order as the input. One DISTINCT ON query returns at most one row per branch.
+ */
+export async function listRuleStatuses(
+  branchIds: readonly string[],
+): Promise<BranchRuleStatus[]> {
+  if (branchIds.length === 0) {
+    return [];
+  }
+  const rows = await db
+    .selectDistinctOn([ruleConfigs.branchId])
+    .from(ruleConfigs)
+    .where(inArray(ruleConfigs.branchId, [...branchIds]))
+    .orderBy(
+      ruleConfigs.branchId,
+      desc(ruleConfigs.updatedAt),
+      desc(ruleConfigs.createdAt),
+      desc(ruleConfigs.id),
+    );
+  const byBranch = new Map(rows.map((row) => [row.branchId, row]));
+  return branchIds.map((branchId) => {
+    const config = byBranch.get(branchId) ?? null;
+    return { branchId, config, verified: config?.verifiedAt != null };
+  });
 }
 
 /**
- * The go-live gate: fail closed until the current config has been verified.
- * With a branch id, only that branch's verified config counts; a verified
- * config saved for another branch must never unlock money movement here.
+ * The go-live gate: fail closed until this branch's current config has been
+ * verified. A verified config saved for another branch must never unlock money
+ * movement here.
  */
-export async function assertRulesVerified(branchId?: string): Promise<void> {
-  if (branchId !== undefined) {
-    await db.transaction(async (tx) => assertRulesVerifiedInTx(tx, branchId));
-    return;
-  }
-  const config = await getRules();
-  if (!config || config.verifiedAt === null) {
-    throw new RulesNotVerifiedError();
-  }
+export async function assertRulesVerified(branchId: string): Promise<void> {
+  await db.transaction(async (tx) => assertRulesVerifiedInTx(tx, branchId));
 }
 
 /**
@@ -112,7 +147,7 @@ export async function saveRules(input: SaveRulesInput, actorId: string): Promise
     await tx
       .update(ruleConfigs)
       .set({ verifiedAt: null, verifiedBy: null })
-      .where(isNotNull(ruleConfigs.verifiedAt));
+      .where(and(eq(ruleConfigs.branchId, data.branchId), isNotNull(ruleConfigs.verifiedAt)));
 
     const [created] = await tx
       .insert(ruleConfigs)
@@ -149,15 +184,16 @@ export async function saveRules(input: SaveRulesInput, actorId: string): Promise
 }
 
 /**
- * Verify the current config. The verification row is append-only; a later save
- * invalidates the config and closes the gate again until this is repeated.
+ * Verify the current config for one branch. The verification row is
+ * append-only; a later save for that branch invalidates the config and closes
+ * the gate again until this is repeated.
  */
-export async function verifyRules(actorId: string): Promise<void> {
+export async function verifyRules(actorId: string, branchId: string): Promise<void> {
   const actor = await authorizeActor(actorId, PERMISSIONS.RULES_VERIFY);
 
   await db.transaction(async (tx) => {
     await lockRules(tx);
-    const config = await latestConfig(tx);
+    const config = await latestConfig(tx, branchId);
     if (!config) {
       throw new RulesNotFoundError();
     }
@@ -173,7 +209,7 @@ export async function verifyRules(actorId: string): Promise<void> {
       throw new RulesNotFoundError(`Rule config not found: ${config.id}`);
     }
     // A save that committed while this transaction ran must win.
-    const current = await latestConfig(tx);
+    const current = await latestConfig(tx, branchId);
     if (!current || current.id !== verified.id) {
       throw new RulesNotVerifiedError('Rules changed during verification; verify the new rules');
     }

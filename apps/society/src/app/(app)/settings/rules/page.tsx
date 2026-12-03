@@ -104,11 +104,15 @@ export default async function RulesPage({ searchParams }: PageProps) {
     redirect('/settings/rules?saved=1');
   }
 
-  async function verifyAction() {
+  async function verifyAction(formData: FormData) {
     'use server';
     const actor = await assertPermission(PERMISSIONS.RULES_VERIFY);
+    const branchId = String(formData.get('branchId') ?? '').trim();
+    if (branchId === '') {
+      redirect('/settings/rules?error=verify');
+    }
     try {
-      await verifyRules(actor.id);
+      await verifyRules(actor.id, branchId);
     } catch {
       redirect('/settings/rules?error=verify');
     }
@@ -151,6 +155,7 @@ export default async function RulesPage({ searchParams }: PageProps) {
           movement.
         </CardDescription>
         <form action={verifyAction} className="mt-4">
+          <input type="hidden" name="branchId" value={rules?.branchId ?? ''} />
           <Button type="submit" disabled={!rules || !canVerify} className="text-base">
             Verify rules
           </Button>

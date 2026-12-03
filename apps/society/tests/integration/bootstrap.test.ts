@@ -84,9 +84,9 @@ describe('migrate → seed → change password → configure rules', () => {
       // 4. Configure rules; the go-live gate opens only after verification.
       const [branch] = await testDb.select().from(branches).where(eq(branches.code, 'KA'));
       await saveRules({ branchId: branch!.id, savingsRateBps: 600 }, admin!.id);
-      await expect(assertRulesVerified()).rejects.toBeInstanceOf(RulesNotVerifiedError);
-      await verifyRules(admin!.id);
-      await expect(assertRulesVerified()).resolves.toBeUndefined();
+      await expect(assertRulesVerified(branch!.id)).rejects.toBeInstanceOf(RulesNotVerifiedError);
+      await verifyRules(admin!.id, branch!.id);
+      await expect(assertRulesVerified(branch!.id)).resolves.toBeUndefined();
     } finally {
       await close();
     }
