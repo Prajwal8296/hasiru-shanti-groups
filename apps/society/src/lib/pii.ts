@@ -37,6 +37,18 @@ export function encryptPii(value: string): string {
 }
 
 /**
+ * Mask an identifier for display, keeping only the last four characters.
+ * Values of four characters or fewer are already non-identifying and are
+ * returned unchanged.
+ */
+export function maskIdentifier(value: string): string {
+  if (value.length <= 4) {
+    return value;
+  }
+  return '•'.repeat(value.length - 4) + value.slice(-4);
+}
+
+/**
  * Decrypt an envelope written by encryptPii. Values without the envelope are
  * returned unchanged so pre-encryption/imported plaintext remains readable.
  * Tampered or truncated envelopes throw instead of silently leaking data.

@@ -28,6 +28,7 @@ describe('embedded development database', () => {
       '0004_session_lock.sql',
       '0005_savings.sql',
       '0006_login_attempts.sql',
+      '0007_kyc_view.sql',
     ]);
   });
 
