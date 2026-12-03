@@ -20,6 +20,11 @@ import { displayToPaise, formatPaise } from '../../../../../lib/money';
 import { assertPermission, hasPermission } from '../../../../../lib/rbac/guards';
 import { PERMISSIONS } from '../../../../../lib/rbac/permissions';
 import {
+  classifyPostFailure,
+  classifyReverseFailure,
+  savingsFailureUrl,
+} from '../../../../../lib/savings/errors';
+import {
   deposit,
   getAccount,
   listTransactionReversals,
@@ -37,6 +42,11 @@ type PageProps = {
     error?: string | string[];
     posted?: string | string[];
     reversed?: string | string[];
+    amount?: string | string[];
+    memo?: string | string[];
+    available?: string | string[];
+    requested?: string | string[];
+    from?: string | string[];
   }>;
 };
 
@@ -65,6 +75,10 @@ export default async function SavingsAccountDetailPage({ params, searchParams }:
   const error = first(query.error);
   const posted = first(query.posted);
   const reversed = first(query.reversed);
+  // Cap once so the preserved form values match the redirect and cannot bloat
+  // the rendered page.
+  const amountValue = (first(query.amount) ?? '').slice(0, 50);
+  const memoValue = (first(query.memo) ?? '').slice(0, 500);
   const canTransact = hasPermission(user, PERMISSIONS.SAVINGS_TRANSACT);
   const canReverse = hasPermission(user, PERMISSIONS.SAVINGS_REVERSE);
   // Captured as plain strings so the Server Actions stay serializable and can
@@ -96,9 +110,13 @@ export default async function SavingsAccountDetailPage({ params, searchParams }:
 
   async function postMoney(kind: 'deposit' | 'withdrawal', formData: FormData) {
     const actor = await assertPermission(PERMISSIONS.SAVINGS_TRANSACT);
+    // Keep the raw strings before parsing so a rejected request can re-render
+    // the form with exactly what the user typed.
+    const amount = typeof formData.get('amount') === 'string' ? (formData.get('amount') as string) : '';
+    const memo = typeof formData.get('memo') === 'string' ? (formData.get('memo') as string) : '';
     const parsed = parsePost(formData);
     if (!parsed || !parsed.success) {
-      redirect(`${detailPath}?error=amount`);
+      redirect(savingsFailureUrl(detailPath, 'amount', { amount, memo }));
     }
     try {
       if (kind === 'deposit') {
@@ -106,8 +124,18 @@ export default async function SavingsAccountDetailPage({ params, searchParams }:
       } else {
         await withdraw(parsed.data, actor.id);
       }
-    } catch {
-      redirect(`${detailPath}?error=post`);
+    } catch (caught) {
+      const failure = classifyPostFailure(caught);
+      redirect(
+        savingsFailureUrl(
+          detailPath,
+          failure.code,
+          { amount, memo },
+          failure.code === 'insufficient'
+            ? { availablePaise: failure.availablePaise, requestedPaise: failure.requestedPaise }
+            : undefined,
+        ),
+      );
     }
     revalidatePath(detailPath);
     revalidatePath('/savings/accounts');
@@ -134,21 +162,55 @@ export default async function SavingsAccountDetailPage({ params, searchParams }:
     }
     try {
       await reverseSavingTransaction(transactionId, typeof reason === 'string' ? reason : '', actor.id);
-    } catch {
-      redirect(`${detailPath}?error=reverse`);
+    } catch (caught) {
+      const code = classifyReverseFailure(caught);
+      const path = savingsFailureUrl(detailPath, code, {});
+      // The same `forbidden` code is shared with posting, so mark the reverse
+      // context to choose the right message.
+      redirect(code === 'forbidden' ? `${path}&from=reverse` : path);
     }
     revalidatePath(detailPath);
     redirect(`${detailPath}?reversed=1`);
   }
 
-  const errorMessage =
-    error === 'amount'
-      ? 'Enter an amount in rupees with at most two decimal places.'
-      : error === 'post'
-        ? 'The transaction was not posted. Check the balance, status and rules gate.'
-        : error === 'reverse'
-          ? 'The transaction could not be reversed. It may already have been reversed, or the reason was missing.'
-          : undefined;
+  const availableParam = first(query.available);
+  const requestedParam = first(query.requested);
+  const fromReverse = first(query.from) === 'reverse';
+  const postGenericMessage =
+    'The transaction was not posted. Please try again or contact the accountant.';
+
+  function isPaise(value: string | undefined): value is string {
+    return value !== undefined && /^\d+$/.test(value);
+  }
+
+  let errorMessage: string | undefined;
+  if (error === 'insufficient') {
+    errorMessage =
+      isPaise(availableParam) && isPaise(requestedParam)
+        ? `Insufficient balance. Available ₹${formatPaise(BigInt(availableParam))}; you tried ₹${formatPaise(BigInt(requestedParam))}.`
+        : postGenericMessage;
+  } else if (error === 'closed') {
+    errorMessage = 'This account is closed; no money can move.';
+  } else if (error === 'rules') {
+    errorMessage =
+      'Financial rules for this branch are not verified. Ask the accountant to verify them.';
+  } else if (error === 'forbidden') {
+    errorMessage = fromReverse
+      ? 'You no longer have permission to reverse in this branch.'
+      : 'You no longer have permission to post in this branch.';
+  } else if (error === 'amount') {
+    errorMessage = 'Enter an amount in rupees with at most two decimal places.';
+  } else if (error === 'post') {
+    errorMessage = postGenericMessage;
+  } else if (error === 'already') {
+    errorMessage = 'This transaction has already been reversed.';
+  } else if (error === 'reversal') {
+    errorMessage = 'A correction row cannot be reversed.';
+  } else if (error === 'reason') {
+    errorMessage = 'Enter a reason (up to 500 characters) before reversing.';
+  } else if (error === 'reverse') {
+    errorMessage = 'The transaction could not be reversed.';
+  }
 
   return (
     <div className="space-y-6">
@@ -219,11 +281,19 @@ export default async function SavingsAccountDetailPage({ params, searchParams }:
                   maxLength={12}
                   pattern="\d+(\.\d{1,2})?"
                   placeholder="0.00"
+                  defaultValue={amountValue}
                   aria-describedby="deposit-amount-hint"
                 />
               </FormField>
               <FormField id="deposit-memo" label="Memo">
-                <Input id="deposit-memo" name="memo" type="text" maxLength={500} autoComplete="off" />
+                <Input
+                  id="deposit-memo"
+                  name="memo"
+                  type="text"
+                  maxLength={500}
+                  autoComplete="off"
+                  defaultValue={memoValue}
+                />
               </FormField>
               <div>
                 <SubmitButton>Post deposit</SubmitButton>
@@ -245,11 +315,19 @@ export default async function SavingsAccountDetailPage({ params, searchParams }:
                   maxLength={12}
                   pattern="\d+(\.\d{1,2})?"
                   placeholder="0.00"
+                  defaultValue={amountValue}
                   aria-describedby="withdraw-amount-hint"
                 />
               </FormField>
               <FormField id="withdraw-memo" label="Memo">
-                <Input id="withdraw-memo" name="memo" type="text" maxLength={500} autoComplete="off" />
+                <Input
+                  id="withdraw-memo"
+                  name="memo"
+                  type="text"
+                  maxLength={500}
+                  autoComplete="off"
+                  defaultValue={memoValue}
+                />
               </FormField>
               <div>
                 <SubmitButton>Post withdrawal</SubmitButton>

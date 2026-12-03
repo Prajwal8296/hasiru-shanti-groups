@@ -102,13 +102,22 @@ async function seedAccount(): Promise<string> {
   return account.id;
 }
 
-async function renderDetail(accountId: string): Promise<string> {
+async function renderDetail(
+  accountId: string,
+  searchParams: Record<string, string | string[]> = {},
+): Promise<string> {
   return renderToStaticMarkup(
     await SavingsAccountDetailPage({
       params: Promise.resolve({ id: accountId }),
-      searchParams: Promise.resolve({}),
+      searchParams: Promise.resolve(searchParams),
     }),
   );
+}
+
+/** The text of the page's error alert, or null when no alert rendered. */
+function alertText(html: string): string | null {
+  const match = html.match(/<p role="alert"[^>]*>(.*?)<\/p>/s);
+  return match ? match[1]! : null;
 }
 
 describe('savings account detail posting tokens', () => {
@@ -125,5 +134,39 @@ describe('savings account detail posting tokens', () => {
     expect(requestIds.every((value) => UUID_PATTERN.test(value))).toBe(true);
     expect(html).toContain('Post deposit');
     expect(html).toContain('Post withdrawal');
+  });
+
+  it('shows the available and requested balances and preserves the typed input', async () => {
+    const accountId = await seedAccount();
+
+    const html = await renderDetail(accountId, {
+      error: 'insufficient',
+      available: '10000',
+      requested: '25000',
+      amount: '250',
+      memo: 'Rent',
+    });
+
+    expect(alertText(html)).toBe('Insufficient balance. Available ₹100.00; you tried ₹250.00.');
+    expect(html).toContain('value="250"');
+    expect(html).toContain('value="Rent"');
+  });
+
+  it('explains an unverified rules gate without leaking internals', async () => {
+    const accountId = await seedAccount();
+
+    const html = await renderDetail(accountId, { error: 'rules' });
+
+    expect(alertText(html)).toBe(
+      'Financial rules for this branch are not verified. Ask the accountant to verify them.',
+    );
+  });
+
+  it('explains an already reversed transaction', async () => {
+    const accountId = await seedAccount();
+
+    const html = await renderDetail(accountId, { error: 'already' });
+
+    expect(alertText(html)).toBe('This transaction has already been reversed.');
   });
 });
