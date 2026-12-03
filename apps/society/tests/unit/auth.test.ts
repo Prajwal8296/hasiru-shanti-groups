@@ -29,6 +29,7 @@ import HomePage from '../../src/app/(app)/page';
 import { POST as lock } from '../../src/app/api/auth/lock/route';
 import { POST as login } from '../../src/app/api/auth/login/route';
 import { POST as logout } from '../../src/app/api/auth/logout/route';
+import { POST as logoutAll } from '../../src/app/api/auth/logout-all/route';
 import { POST as unlock } from '../../src/app/api/auth/unlock/route';
 import {
   auditLogs,
@@ -44,7 +45,7 @@ import {
   users,
 } from '../../src/db';
 import type { Db } from '../../src/db/client';
-import { seed } from '../../src/db/seed';
+import { changeUserPassword, seed } from '../../src/db/seed';
 import * as passwordModule from '../../src/lib/auth/password';
 import {
   DUMMY_PASSWORD_HASH,
@@ -192,6 +193,41 @@ describe('database-backed sessions', () => {
     await destroySession(token);
     expect(await getSession(token)).toBeNull();
     expect(await db.select().from(sessions).where(eq(sessions.token, token))).toHaveLength(0);
+  });
+
+  it('prunes expired sessions opportunistically before creating a new one', async () => {
+    const user = await insertUser({ email: 'prune@example.test' });
+    await db.insert(sessions).values({
+      token: 'expired-prune-token',
+      userId: user.id,
+      expiresAt: new Date(Date.now() - 1000),
+    });
+
+    const { token } = await createSession(user.id);
+
+    expect(
+      await db.select().from(sessions).where(eq(sessions.token, 'expired-prune-token')),
+    ).toHaveLength(0);
+    expect((await getSession(token))?.userId).toBe(user.id);
+  });
+});
+
+describe('password rotation revokes sessions', () => {
+  it('invalidates every session for the rotated user and leaves other users signed in', async () => {
+    await seed(db);
+    const [admin] = await db.select().from(users).where(eq(users.email, DEMO_EMAIL));
+    const { token: adminToken } = await createSession(admin!.id);
+    const other = await insertUser({ email: 'rotation-other@example.test' });
+    const { token: otherToken } = await createSession(other.id);
+
+    await changeUserPassword(DEMO_EMAIL, 'Rotated123!', db);
+
+    expect(await getSession(adminToken)).toBeNull();
+    expect((await getSession(otherToken))?.userId).toBe(other.id);
+
+    const [rotated] = await db.select().from(users).where(eq(users.email, DEMO_EMAIL));
+    expect(await verifyPassword(rotated!.passwordHash, 'Rotated123!')).toBe(true);
+    expect(await verifyPassword(rotated!.passwordHash, DEMO_PASSWORD)).toBe(false);
   });
 });
 
@@ -452,6 +488,43 @@ describe('POST /api/auth/logout', () => {
     expect(new URL(response.headers.get('location')!, 'http://localhost').pathname).toBe('/login');
     expect(response.cookies.get(SESSION_COOKIE_NAME)?.maxAge).toBe(0);
     expect(await getSession(token)).toBeNull();
+  });
+});
+
+describe('POST /api/auth/logout-all', () => {
+  it('revokes every session for the signed-in user and leaves other users signed in', async () => {
+    const userA = await insertUser({ email: 'logout-all-a@example.test' });
+    const userB = await insertUser({ email: 'logout-all-b@example.test' });
+    const firstA = await createSession(userA.id);
+    const secondA = await createSession(userA.id);
+    const sessionB = await createSession(userB.id);
+    cookieStore.set(SESSION_COOKIE_NAME, firstA.token);
+
+    const response = await logoutAll(
+      new Request('http://localhost/api/auth/logout-all', { method: 'POST' }),
+    );
+
+    expect(response.status).toBe(303);
+    expect(new URL(response.headers.get('location')!, 'http://localhost').pathname).toBe('/login');
+    const cookie = response.cookies.get(SESSION_COOKIE_NAME)!;
+    expect(cookie.maxAge).toBe(0);
+    expect(cookie.httpOnly).toBe(true);
+    expect(cookie.sameSite).toBe('lax');
+    expect(cookie.path).toBe('/');
+
+    expect(await db.select().from(sessions).where(eq(sessions.userId, userA.id))).toHaveLength(0);
+    expect(await getSession(secondA.token)).toBeNull();
+    expect((await getSession(sessionB.token))?.userId).toBe(userB.id);
+  });
+
+  it('clears the cookie and redirects even without a live session', async () => {
+    const response = await logoutAll(
+      new Request('http://localhost/api/auth/logout-all', { method: 'POST' }),
+    );
+
+    expect(response.status).toBe(303);
+    expect(new URL(response.headers.get('location')!, 'http://localhost').pathname).toBe('/login');
+    expect(response.cookies.get(SESSION_COOKIE_NAME)?.maxAge).toBe(0);
   });
 });
 

@@ -27,6 +27,11 @@ export function Topbar({ user, branches = [] }: TopbarProps) {
             Sign out
           </Button>
         </form>
+        <form action="/api/auth/logout-all" method="post">
+          <Button type="submit" variant="secondary" size="sm">
+            Sign out everywhere
+          </Button>
+        </form>
       </div>
     </header>
   );

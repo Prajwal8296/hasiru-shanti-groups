@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { and, eq, gt, isNotNull, isNull } from 'drizzle-orm';
+import { and, eq, gt, isNotNull, isNull, lte } from 'drizzle-orm';
 import { db, type Db } from '../../db/client';
 import { branches, sessions, userBranches, users, type Session } from '../../db/schema';
 import { appendAudit } from '../audit';
@@ -17,6 +17,7 @@ export const SESSION_TTL_SECONDS = 12 * 60 * 60;
 export async function createSession(
   userId: string,
 ): Promise<{ token: string; expiresAt: Date }> {
+  await deleteExpiredSessions();
   const token = randomBytes(32).toString('base64url');
   const expiresAt = new Date(Date.now() + SESSION_TTL_SECONDS * 1000);
   await db.insert(sessions).values({ token, userId, expiresAt });
@@ -36,6 +37,24 @@ export async function getSession(token: string): Promise<Session | null> {
 /** Delete a session; safe to call for an unknown token. */
 export async function destroySession(token: string): Promise<void> {
   await db.delete(sessions).where(eq(sessions.token, token));
+}
+
+/** Delete every session belonging to a user and return how many were revoked. */
+export async function revokeUserSessions(userId: string, tx: Db = db): Promise<number> {
+  const revoked = await tx
+    .delete(sessions)
+    .where(eq(sessions.userId, userId))
+    .returning({ id: sessions.id });
+  return revoked.length;
+}
+
+/** Delete sessions whose expiry has passed and return how many were pruned. */
+export async function deleteExpiredSessions(now: Date = new Date()): Promise<number> {
+  const pruned = await db
+    .delete(sessions)
+    .where(lte(sessions.expiresAt, now))
+    .returning({ id: sessions.id });
+  return pruned.length;
 }
 
 /** Audit rows require a branch; use the user's first branch, then any branch. */
