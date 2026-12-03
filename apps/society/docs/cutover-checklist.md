@@ -67,6 +67,8 @@ assignment to the target branch.
 
 Run these in order on the target database, from `apps/society`:
 
+- [ ] Production environment must set `DATABASE_SSL=require` and a strong
+      `PII_ENCRYPTION_KEY`; never reuse the development fallback for either.
 - [ ] `pnpm db:migrate` — apply the ordered migrations. A fresh database has
       **zero users** until the next step.
 - [ ] `SEED_USER_PASSWORD='<strong password>' pnpm db:seed` — the CLI refuses a

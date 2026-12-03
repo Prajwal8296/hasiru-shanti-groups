@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Pool } from 'pg';
+import { databasePoolOptions } from './client';
 
 /** Works both from the app directory (dev/CLI) and the monorepo root (tests). */
 function migrationsDirectory(): string {
@@ -105,7 +106,7 @@ export async function migrateWithPg(): Promise<void> {
   if (!url) {
     throw new Error('DATABASE_URL is required to run migrations');
   }
-  const pool = new Pool({ connectionString: url });
+  const pool = new Pool(databasePoolOptions(url));
   // One checked-out client for the whole run: BEGIN/COMMIT must share the
   // connection with the migration DDL and the ledger insert.
   const client = await pool.connect();
