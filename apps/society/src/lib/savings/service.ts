@@ -31,6 +31,7 @@ import {
   scopedBranches,
 } from '../rbac/guards';
 import { PERMISSIONS, type Permission } from '../rbac/permissions';
+import { assertTxAccess } from '../rbac/tx-access';
 import { assertRulesVerifiedInTx } from '../rules/gate';
 
 export type SavingScheme = typeof savingSchemes.$inferSelect;
@@ -629,17 +630,11 @@ async function moveMoney(
 
     // The branch-aware go-live gate runs before any write in the transaction.
     await assertRulesVerifiedInTx(tx, account.branchId);
-    // Re-read the actor through tx and re-check the grant and branch scope
-    // inside the same transaction that performs every write.
-    const [currentActor] = await tx
-      .select()
-      .from(users)
-      .where(and(eq(users.id, actor.id), eq(users.isActive, true)))
-      .limit(1);
-    if (!currentActor || !hasPermission(currentActor, PERMISSIONS.SAVINGS_TRANSACT)) {
-      throw new ForbiddenError(`Missing permission: ${PERMISSIONS.SAVINGS_TRANSACT}`);
-    }
-    assertBranchAccess(currentActor, account.branchId);
+    // Re-authorize from the role_permissions/permissions and user_branches rows
+    // read through this transaction. The cache refreshed before the
+    // transaction is deliberately not trusted here: a grant or branch
+    // assignment revoked in that window must stop this posting.
+    await assertTxAccess(tx, actor.id, PERMISSIONS.SAVINGS_TRANSACT, account.branchId);
 
     if (account.status !== 'active') {
       throw new AccountClosedError(account.accountNo);
@@ -849,15 +844,9 @@ export async function reverseSavingTransaction(
     // A reversal changes balances too: the branch-aware gate must pass before
     // the first write, just as it does for a deposit or withdrawal.
     await assertRulesVerifiedInTx(tx, account.branchId);
-    const [currentActor] = await tx
-      .select()
-      .from(users)
-      .where(and(eq(users.id, actor.id), eq(users.isActive, true)))
-      .limit(1);
-    if (!currentActor || !hasPermission(currentActor, PERMISSIONS.SAVINGS_REVERSE)) {
-      throw new ForbiddenError(`Missing permission: ${PERMISSIONS.SAVINGS_REVERSE}`);
-    }
-    assertBranchAccess(currentActor, account.branchId);
+    // Reversal changes balances too, so it re-authorizes from the fresh
+    // transaction-local grant and branch rows rather than the pre-tx cache.
+    await assertTxAccess(tx, actor.id, PERMISSIONS.SAVINGS_REVERSE, account.branchId);
 
     const [existing] = await tx
       .select({ id: vouchers.id })

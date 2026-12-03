@@ -121,7 +121,7 @@ export default async function SavingsSchemesPage({ searchParams }: PageProps) {
               <Select id="new-scheme-branch" name="branchId" required defaultValue={branches[0]!.id}>
                 {branches.map((branch) => (
                   <option key={branch.id} value={branch.id}>
-                    {branch.name}
+                    {branch.code} — {branch.name}
                   </option>
                 ))}
               </Select>

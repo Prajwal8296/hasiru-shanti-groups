@@ -19,12 +19,14 @@ import {
   userBranches,
   users,
   vouchers,
+  type Db,
 } from '../../src/db';
 import { formatMemberNo } from '../../src/lib/ids';
 import { postEntriesInTx, reverseVoucherInTx } from '../../src/lib/ledger/service';
 import { ForbiddenError, invalidatePermissionCache } from '../../src/lib/rbac/guards';
 import { PERMISSIONS } from '../../src/lib/rbac/permissions';
 import { RulesNotVerifiedError } from '../../src/lib/rules/gate';
+import { assertTxAccess } from '../../src/lib/rbac/tx-access';
 import {
   AccountClosedError,
   assertSavingsBalancesReconciled,
@@ -60,6 +62,16 @@ vi.mock('../../src/lib/ledger/service', async (importOriginal) => {
     postEntriesInTx: vi.fn(actual.postEntriesInTx),
     reverseVoucherInTx: vi.fn(actual.reverseVoucherInTx),
   };
+});
+
+/**
+ * Spy on the transaction-local authorization seam so a test can revoke a
+ * grant or branch assignment through `tx` after the pre-tx cache refresh but
+ * before the in-transaction check. The real guard is the default behaviour.
+ */
+vi.mock('../../src/lib/rbac/tx-access', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/lib/rbac/tx-access')>();
+  return { ...actual, assertTxAccess: vi.fn(actual.assertTxAccess) };
 });
 
 /** Fail the final savings audit write to prove the whole outer transaction rolls back. */
@@ -199,6 +211,56 @@ async function moneyRowCounts() {
   };
 }
 
+/**
+ * Hook the in-transaction authorization seam: revoke through the supplied
+ * transaction (so the fresh reads see the change), then delegate to the real
+ * guard. The revocation is rolled back with the refused posting.
+ */
+async function hookRevoke(revoke: (tx: Db) => Promise<void>): Promise<void> {
+  const seam = vi.mocked(assertTxAccess);
+  const real = seam.getMockImplementation();
+  if (!real) {
+    throw new Error('tx-access seam has no default implementation');
+  }
+  seam.mockImplementationOnce(async (tx, actorId, permission, branchId) => {
+    await revoke(tx);
+    return real(tx, actorId, permission, branchId);
+  });
+}
+
+/** Resolve ids outside the transaction; the delete itself runs through tx. */
+async function revokeGrantHook(actorId: string, key: string): Promise<(tx: Db) => Promise<void>> {
+  const [actor] = await db
+    .select({ roleId: users.roleId })
+    .from(users)
+    .where(eq(users.id, actorId))
+    .limit(1);
+  const [grant] = await db
+    .select({ id: permissions.id })
+    .from(permissions)
+    .where(eq(permissions.key, key))
+    .limit(1);
+  return async (tx) => {
+    await tx
+      .delete(rolePermissions)
+      .where(
+        and(
+          eq(rolePermissions.roleId, actor!.roleId),
+          eq(rolePermissions.permissionId, grant!.id),
+        ),
+      );
+  };
+}
+
+/** Remove one branch assignment through tx, after the pre-tx cache refresh. */
+function revokeBranchHook(actorId: string, branchId: string): (tx: Db) => Promise<void> {
+  return async (tx) => {
+    await tx
+      .delete(userBranches)
+      .where(and(eq(userBranches.userId, actorId), eq(userBranches.branchId, branchId)));
+  };
+}
+
 beforeEach(async () => {
   const test = await createTestDb();
   closeDb = test.close;
@@ -206,6 +268,7 @@ beforeEach(async () => {
   auditFailure.enabled = false;
   vi.mocked(postEntriesInTx).mockClear();
   vi.mocked(reverseVoucherInTx).mockClear();
+  vi.mocked(assertTxAccess).mockClear();
   const [tenant] = await db.insert(society).values({ name: 'Test Society' }).returning();
   societyId = tenant!.id;
   const [ka] = await db
@@ -844,6 +907,56 @@ describe('deposit', () => {
     // The whole outer transaction, including the simulated close, rolled back.
     expect(after!.status).toBe('active');
   });
+
+  it('refuses a deposit when savings.transact is revoked after the pre-tx refresh', async () => {
+    const actorId = await createTransactor();
+    const account = await insertAccount(karnataka, 'KA-000001');
+    await verifyRules(karnataka);
+    await insertPostingAccounts(karnataka);
+    // The pre-transaction cache has the grant and a successful post proves it.
+    await deposit({ accountId: account.id, paise: 100n }, actorId);
+    const before = await moneyRowCounts();
+
+    await hookRevoke(await revokeGrantHook(actorId, TRANSACT));
+    await expect(deposit({ accountId: account.id, paise: 100n }, actorId)).rejects.toBeInstanceOf(
+      ForbiddenError,
+    );
+
+    expect(await moneyRowCounts()).toEqual(before);
+    const [unchanged] = await db
+      .select()
+      .from(savingAccounts)
+      .where(eq(savingAccounts.id, account.id));
+    expect(unchanged!.balancePaise).toBe(100n);
+    // The in-transaction revocation rolled back with the refused posting.
+    const [grant] = await db
+      .select({ id: rolePermissions.id })
+      .from(rolePermissions)
+      .innerJoin(permissions, eq(rolePermissions.permissionId, permissions.id))
+      .where(and(eq(permissions.key, TRANSACT)));
+    expect(grant).toBeDefined();
+  });
+
+  it('refuses a deposit when the branch assignment is removed after the pre-tx refresh', async () => {
+    const actorId = await createTransactor();
+    const account = await insertAccount(karnataka, 'KA-000001');
+    await verifyRules(karnataka);
+    await insertPostingAccounts(karnataka);
+    await deposit({ accountId: account.id, paise: 100n }, actorId);
+    const before = await moneyRowCounts();
+
+    await hookRevoke(revokeBranchHook(actorId, karnataka));
+    await expect(deposit({ accountId: account.id, paise: 100n }, actorId)).rejects.toBeInstanceOf(
+      ForbiddenError,
+    );
+
+    expect(await moneyRowCounts()).toEqual(before);
+    const [unchanged] = await db
+      .select()
+      .from(savingAccounts)
+      .where(eq(savingAccounts.id, account.id));
+    expect(unchanged!.balancePaise).toBe(100n);
+  });
 });
 
 describe('withdraw', () => {
@@ -1128,6 +1241,30 @@ describe('reverseSavingTransaction', () => {
       .from(savingAccounts)
       .where(eq(savingAccounts.id, account.id));
     expect(unchanged!.balancePaise).toBe(250n);
+  });
+
+  it('refuses a reversal when savings.reverse is revoked after the pre-tx refresh', async () => {
+    const actorId = await createTransactor();
+    const reverserId = await createReverser();
+    const account = await insertAccount(karnataka, 'KA-000001');
+    await verifyRules(karnataka);
+    await insertPostingAccounts(karnataka);
+    await deposit({ accountId: account.id, paise: 250n }, actorId);
+    const [transaction] = await db.select().from(savingTransactions);
+    const before = await moneyRowCounts();
+
+    await hookRevoke(await revokeGrantHook(reverserId, REVERSE));
+    await expect(
+      reverseSavingTransaction(transaction!.id, 'Mistake', reverserId),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+
+    expect(await moneyRowCounts()).toEqual(before);
+    const [unchanged] = await db
+      .select()
+      .from(savingAccounts)
+      .where(eq(savingAccounts.id, account.id));
+    expect(unchanged!.balancePaise).toBe(250n);
+    expect(await listTransactionReversals(account.id, reverserId)).toEqual({});
   });
 
   it('rejects a second reversal of the same transaction', async () => {

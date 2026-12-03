@@ -39,7 +39,16 @@ test.describe('savings transactions', () => {
     await page.goto('/savings/accounts/new');
     await page.getByRole('link', { name: 'Select', exact: true }).first().click();
     await page.getByLabel('Branch', { exact: true }).selectOption({ label: 'KA — Karnataka' });
-    await page.getByLabel('Scheme', { exact: true }).selectOption({ label: `${code} — E2E regular` });
+    // The account form renders `${scheme.code} — ${scheme.name} (${branch.code})`,
+    // so select by the option value found via the stable label prefix instead
+    // of guessing the full option text.
+    const schemeSelect = page.getByLabel('Scheme', { exact: true });
+    const schemeValue = await schemeSelect
+      .locator('option')
+      .filter({ hasText: `${code} — E2E regular` })
+      .getAttribute('value');
+    expect(schemeValue).not.toBeNull();
+    await schemeSelect.selectOption({ value: schemeValue! });
     await page.getByRole('button', { name: 'Open account' }).click();
     await expect(page).toHaveURL(/\/savings\/accounts\?created=1/);
 
