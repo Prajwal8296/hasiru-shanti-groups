@@ -143,7 +143,14 @@ export default async function SavingsAccountsPage({ searchParams }: PageProps) {
               ) : (
                 rows.map((account, index) => (
                   <TableRow key={account.id}>
-                    <TableCell className="font-mono text-xs">{account.accountNo}</TableCell>
+                    <TableCell className="font-mono text-xs">
+                      <Link
+                        href={`/savings/accounts/${account.id}`}
+                        className="text-brand-700 underline underline-offset-2"
+                      >
+                        {account.accountNo}
+                      </Link>
+                    </TableCell>
                     <TableCell>
                       {members[index]!.memberNo} — {members[index]!.name}
                     </TableCell>

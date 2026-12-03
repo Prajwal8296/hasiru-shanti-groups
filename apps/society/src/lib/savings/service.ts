@@ -1,4 +1,4 @@
-import { and, asc, count, eq, gte, ilike, inArray, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, count, eq, gte, ilike, inArray, isNotNull, or, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   branches,
@@ -10,12 +10,17 @@ import {
   savingTransactions,
   society,
   users,
+  vouchers,
   type Db,
   type User,
 } from '../../db';
 import { appendAudit } from '../audit';
 import { formatMemberNo } from '../ids';
-import { postEntriesInTx } from '../ledger/service';
+import {
+  postEntriesInTx,
+  reverseVoucherInTx,
+  VoucherAlreadyReversedError,
+} from '../ledger/service';
 import { getMember, type Member } from '../members/service';
 import {
   assertBranchAccess,
@@ -29,6 +34,7 @@ import { assertRulesVerifiedInTx } from '../rules/gate';
 
 export type SavingScheme = typeof savingSchemes.$inferSelect;
 export type SavingAccount = typeof savingAccounts.$inferSelect;
+export type SavingTransaction = typeof savingTransactions.$inferSelect;
 
 /** Matches the member and audit list page size. */
 export const SAVINGS_ACCOUNTS_PER_PAGE = 30;
@@ -91,6 +97,13 @@ export class DuplicateAccountNoError extends Error {
   constructor(accountNo: string) {
     super(`Account number already exists in this branch: ${accountNo}`);
     this.name = 'DuplicateAccountNoError';
+  }
+}
+
+export class TransactionAlreadyReversedError extends Error {
+  constructor(transactionId: string) {
+    super(`Saving transaction has already been reversed: ${transactionId}`);
+    this.name = 'TransactionAlreadyReversedError';
   }
 }
 
@@ -694,4 +707,200 @@ export function withdraw(
   actorId: string,
 ): Promise<{ transactionId: string; balancePaise: bigint }> {
   return moveMoney(input, actorId, 'withdrawal');
+}
+
+/** A reversal reason is required and bounded, exactly like a voucher reversal. */
+const reverseReasonSchema = z.string().trim().min(1, 'Reason is required').max(500);
+
+/**
+ * Balance effect of a stored row: a deposit credits the savings balance, a
+ * withdrawal debits it, and a correction row already carries its signed
+ * effect. The reversal row itself always stores `-original.paise`; restoring
+ * the balance needs the inverse of this effect.
+ */
+function balanceEffect(transaction: SavingTransaction): bigint {
+  return transaction.type === 'withdrawal' ? -transaction.paise : transaction.paise;
+}
+
+/** Read-only, branch-scoped transaction history for one account, oldest first. */
+export async function listTransactions(
+  accountId: string,
+  actorId: string,
+): Promise<SavingTransaction[]> {
+  // getAccount re-authorizes with savings.view and enforces branch scope.
+  await getAccount(accountId, actorId);
+  return db
+    .select()
+    .from(savingTransactions)
+    .where(eq(savingTransactions.accountId, accountId))
+    .orderBy(asc(savingTransactions.createdAt), asc(savingTransactions.id));
+}
+
+/**
+ * Original voucher id to the reversal transaction that cancels it. The detail
+ * page uses this to label corrections and hide a second reverse action.
+ */
+export async function listTransactionReversals(
+  accountId: string,
+  actorId: string,
+): Promise<Record<string, string>> {
+  const account = await getAccount(accountId, actorId);
+  const rows = await db
+    .select({ originalVoucherId: vouchers.reversalOf, reversalId: savingTransactions.id })
+    .from(savingTransactions)
+    .innerJoin(vouchers, eq(savingTransactions.voucherId, vouchers.id))
+    .where(
+      and(
+        eq(savingTransactions.accountId, account.id),
+        eq(savingTransactions.type, 'reversal'),
+        isNotNull(vouchers.reversalOf),
+      ),
+    );
+  return Object.fromEntries(rows.map((row) => [row.originalVoucherId!, row.reversalId]));
+}
+
+/**
+ * Reverse a posted savings movement by appending a new voucher and a negated
+ * savings transaction in ONE transaction. The original voucher, entries and
+ * savings row are only read; the cached balance is restored with a guarded
+ * update. Any failure rolls the reversal voucher, row and audit back together.
+ */
+export async function reverseSavingTransaction(
+  transactionId: string,
+  reason: string,
+  actorId: string,
+): Promise<{ transactionId: string }> {
+  const validatedReason = reverseReasonSchema.parse(reason);
+  // Refresh grants before opening the transaction: PGlite runs queries from
+  // the shared connection serially, so a refresh inside would deadlock.
+  const actor = await authorizeActor(actorId, PERMISSIONS.SAVINGS_REVERSE);
+
+  return db.transaction(async (tx) => {
+    const [original] = await tx
+      .select()
+      .from(savingTransactions)
+      .where(eq(savingTransactions.id, transactionId))
+      .limit(1);
+    if (!original) {
+      throw new Error(`Saving transaction not found: ${transactionId}`);
+    }
+    const [account] = await tx
+      .select()
+      .from(savingAccounts)
+      .where(eq(savingAccounts.id, original.accountId))
+      .limit(1);
+    if (!account) {
+      throw new Error(`Saving account not found: ${original.accountId}`);
+    }
+    if (original.branchId !== account.branchId) {
+      throw new ForbiddenError(`Saving transaction is not in the account's branch: ${transactionId}`);
+    }
+
+    // A reversal changes balances too: the branch-aware gate must pass before
+    // the first write, just as it does for a deposit or withdrawal.
+    await assertRulesVerifiedInTx(tx, account.branchId);
+    const [currentActor] = await tx
+      .select()
+      .from(users)
+      .where(and(eq(users.id, actor.id), eq(users.isActive, true)))
+      .limit(1);
+    if (!currentActor || !hasPermission(currentActor, PERMISSIONS.SAVINGS_REVERSE)) {
+      throw new ForbiddenError(`Missing permission: ${PERMISSIONS.SAVINGS_REVERSE}`);
+    }
+    assertBranchAccess(currentActor, account.branchId);
+
+    const [existing] = await tx
+      .select({ id: vouchers.id })
+      .from(vouchers)
+      .where(eq(vouchers.reversalOf, original.voucherId))
+      .limit(1);
+    if (existing) {
+      throw new TransactionAlreadyReversedError(original.id);
+    }
+
+    // The appended row negates the original amount; the balance change is the
+    // inverse of the original's effect (a withdrawal reversal credits back).
+    const reversalPaise = -original.paise;
+    const balanceDelta = -balanceEffect(original);
+    let reversalVoucherId: string;
+    try {
+      ({ voucherId: reversalVoucherId } = await reverseVoucherInTx(
+        tx,
+        original.voucherId,
+        validatedReason,
+        actor.id,
+      ));
+    } catch (error) {
+      // The seam's unique (reversal_of) index is the concurrent backstop.
+      if (error instanceof VoucherAlreadyReversedError) {
+        throw new TransactionAlreadyReversedError(original.id);
+      }
+      throw error;
+    }
+
+    const [reversal] = await tx
+      .insert(savingTransactions)
+      .values({
+        branchId: account.branchId,
+        accountId: account.id,
+        voucherId: reversalVoucherId,
+        type: 'reversal',
+        paise: reversalPaise,
+        actorId: actor.id,
+      })
+      .returning();
+    if (!reversal) {
+      throw new Error('Saving reversal transaction insert did not return a row');
+    }
+
+    // A deposit reversal debits the account, so guard against driving the
+    // cached balance below zero. A withdrawal reversal only credits it.
+    const predicates = [eq(savingAccounts.id, account.id)];
+    if (balanceDelta < 0n) {
+      predicates.push(gte(savingAccounts.balancePaise, -balanceDelta));
+    }
+    const [updated] = await tx
+      .update(savingAccounts)
+      .set({
+        balancePaise: sql`${savingAccounts.balancePaise} + ${balanceDelta}`,
+        updatedAt: new Date(),
+      })
+      .where(and(...predicates))
+      .returning({ balancePaise: savingAccounts.balancePaise });
+    if (!updated) {
+      const [current] = await tx
+        .select({ balancePaise: savingAccounts.balancePaise })
+        .from(savingAccounts)
+        .where(eq(savingAccounts.id, account.id))
+        .limit(1);
+      if (!current) {
+        throw new Error(`Saving account not found: ${account.id}`);
+      }
+      throw new InsufficientBalanceError(account.accountNo, current.balancePaise, -balanceDelta);
+    }
+
+    await appendAudit(
+      {
+        actorId: actor.id,
+        branchId: account.branchId,
+        action: 'saving_transaction.reversal',
+        entityType: 'saving_transaction',
+        entityId: reversal.id,
+        before: { balancePaise: account.balancePaise.toString() },
+        after: {
+          accountNo: account.accountNo,
+          type: 'reversal',
+          paise: reversal.paise.toString(),
+          balancePaise: updated.balancePaise.toString(),
+          originalTransactionId: original.id,
+          originalVoucherId: original.voucherId,
+          voucherId: reversalVoucherId,
+          reason: validatedReason,
+        },
+      },
+      tx,
+    );
+
+    return { transactionId: reversal.id };
+  });
 }

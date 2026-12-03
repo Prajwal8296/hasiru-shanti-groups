@@ -21,7 +21,7 @@ import {
   vouchers,
 } from '../../src/db';
 import { formatMemberNo } from '../../src/lib/ids';
-import { postEntriesInTx } from '../../src/lib/ledger/service';
+import { postEntriesInTx, reverseVoucherInTx } from '../../src/lib/ledger/service';
 import { ForbiddenError, invalidatePermissionCache } from '../../src/lib/rbac/guards';
 import { PERMISSIONS } from '../../src/lib/rbac/permissions';
 import { RulesNotVerifiedError } from '../../src/lib/rules/gate';
@@ -35,8 +35,12 @@ import {
   listAccounts,
   listEligibleMembers,
   listSchemes,
+  listTransactionReversals,
+  listTransactions,
   openAccount,
+  reverseSavingTransaction,
   schemeSchema,
+  TransactionAlreadyReversedError,
   withdraw,
 } from '../../src/lib/savings/service';
 import { createTestDb } from '../helpers/db';
@@ -47,10 +51,29 @@ vi.mock('../../src/lib/ids', async (importOriginal) => {
   return { ...actual, formatMemberNo: vi.fn(actual.formatMemberNo) };
 });
 
-/** Spy on the posting seam so a test can close the account mid-transaction. */
+/** Spy on the posting seams so tests can intercept or observe them. */
 vi.mock('../../src/lib/ledger/service', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/lib/ledger/service')>();
-  return { ...actual, postEntriesInTx: vi.fn(actual.postEntriesInTx) };
+  return {
+    ...actual,
+    postEntriesInTx: vi.fn(actual.postEntriesInTx),
+    reverseVoucherInTx: vi.fn(actual.reverseVoucherInTx),
+  };
+});
+
+/** Fail the final savings audit write to prove the whole outer transaction rolls back. */
+const { auditFailure } = vi.hoisted(() => ({ auditFailure: { enabled: false } }));
+vi.mock('../../src/lib/audit', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/lib/audit')>();
+  return {
+    ...actual,
+    appendAudit: vi.fn(async (...args: Parameters<typeof actual.appendAudit>) => {
+      if (auditFailure.enabled && args[0].action === 'saving_transaction.reversal') {
+        throw new Error('simulated audit failure');
+      }
+      return actual.appendAudit(...args);
+    }),
+  };
 });
 
 let closeDb: () => Promise<void>;
@@ -157,7 +180,13 @@ async function insertAccount(branchId: string, accountNo: string) {
 }
 
 async function createTransactor(branchIds: string[] = [karnataka]): Promise<string> {
-  return createActor(await createRole('transactor', [VIEW, TRANSACT]), branchIds);
+  return createActor(await createRole(`transactor-${randomUUID()}`, [VIEW, TRANSACT]), branchIds);
+}
+
+const REVERSE = PERMISSIONS.SAVINGS_REVERSE;
+
+async function createReverser(branchIds: string[] = [karnataka]): Promise<string> {
+  return createActor(await createRole(`reverser-${randomUUID()}`, [VIEW, TRANSACT, REVERSE]), branchIds);
 }
 
 async function moneyRowCounts() {
@@ -173,6 +202,9 @@ beforeEach(async () => {
   const test = await createTestDb();
   closeDb = test.close;
   invalidatePermissionCache();
+  auditFailure.enabled = false;
+  vi.mocked(postEntriesInTx).mockClear();
+  vi.mocked(reverseVoucherInTx).mockClear();
   const [tenant] = await db.insert(society).values({ name: 'Test Society' }).returning();
   societyId = tenant!.id;
   const [ka] = await db
@@ -908,5 +940,288 @@ describe('withdraw', () => {
     expect(directionCode(credited.voucherId, 'credit')).toBe('SAVINGS_LIABILITY');
     expect(directionCode(debited.voucherId, 'debit')).toBe('SAVINGS_LIABILITY');
     expect(directionCode(debited.voucherId, 'credit')).toBe('CASH');
+  });
+});
+
+describe('listTransactions', () => {
+  it('shows only the requested account, refuses other branches and requires savings.view', async () => {
+    const actorId = await createTransactor([karnataka, maharashtra]);
+    const scopedId = await createActor(await createRole('ka-viewer', [VIEW]), [karnataka]);
+    const outsiderId = await createActor(await createRole('mh-viewer', [VIEW]), [maharashtra]);
+    const noViewId = await createActor(await createRole('transact-only', [TRANSACT]), [karnataka]);
+    const kaAccount = await insertAccount(karnataka, 'KA-000001');
+    const mhAccount = await insertAccount(maharashtra, 'MH-000001');
+    await verifyRules(karnataka);
+    await verifyRules(maharashtra);
+    await insertPostingAccounts(karnataka);
+    await insertPostingAccounts(maharashtra);
+
+    await deposit({ accountId: kaAccount.id, paise: 120n }, actorId);
+    await withdraw({ accountId: kaAccount.id, paise: 20n }, actorId);
+    await deposit({ accountId: mhAccount.id, paise: 999n }, actorId);
+
+    const rows = await listTransactions(kaAccount.id, actorId);
+    expect(rows).toHaveLength(2);
+    expect(rows.every((row) => row.accountId === kaAccount.id)).toBe(true);
+    expect(rows.find((row) => row.type === 'deposit')!.paise).toBe(120n);
+    expect(rows.find((row) => row.type === 'withdrawal')!.paise).toBe(20n);
+    expect((await listTransactions(mhAccount.id, actorId)).map((row) => row.paise)).toEqual([999n]);
+    await expect(listTransactions(mhAccount.id, scopedId)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(listTransactions(kaAccount.id, outsiderId)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(listTransactions(kaAccount.id, noViewId)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(listTransactions(randomUUID(), actorId)).rejects.toThrow(/account not found/i);
+  });
+});
+
+describe('reverseSavingTransaction', () => {
+  it('restores the balance, appends a linked reversal voucher and never mutates the original', async () => {
+    const posterId = await createTransactor();
+    const reverserId = await createReverser();
+    const account = await insertAccount(karnataka, 'KA-000001');
+    await verifyRules(karnataka);
+    await insertPostingAccounts(karnataka);
+    await deposit({ accountId: account.id, paise: 25000n, memo: 'Cash deposit' }, posterId);
+
+    const [original] = await db.select().from(savingTransactions);
+    const originalSnapshot = { ...original! };
+    const [originalVoucher] = await db.select().from(vouchers);
+    const voucherSnapshot = { ...originalVoucher! };
+    const originalEntries = await db.select().from(ledgerEntries);
+    const entrySnapshots = originalEntries.map((entry) => ({ ...entry }));
+    const reason = 'Cash deposit entered twice';
+
+    const result = await reverseSavingTransaction(original!.id, reason, reverserId);
+    expect(result.transactionId).toEqual(expect.any(String));
+
+    const all = await db.select().from(savingTransactions);
+    expect(all).toHaveLength(2);
+    const reversal = all.find((row) => row.id === result.transactionId)!;
+    expect(reversal).toMatchObject({
+      accountId: account.id,
+      branchId: karnataka,
+      type: 'reversal',
+      paise: -25000n,
+      actorId: reverserId,
+    });
+    expect(reversal.voucherId).not.toBe(original!.voucherId);
+    expect(all.find((row) => row.id === original!.id)).toEqual(originalSnapshot);
+
+    const allVouchers = await db.select().from(vouchers);
+    const reversalVoucher = allVouchers.find((row) => row.id === reversal.voucherId)!;
+    expect(reversalVoucher).toMatchObject({
+      branchId: karnataka,
+      reversalOf: original!.voucherId,
+      actorId: reverserId,
+    });
+    expect(reversalVoucher.memo).toContain(reason);
+    expect(allVouchers.find((row) => row.id === original!.voucherId)).toEqual(voucherSnapshot);
+    expect(vi.mocked(reverseVoucherInTx)).toHaveBeenCalledWith(
+      expect.anything(),
+      original!.voucherId,
+      reason,
+      reverserId,
+    );
+
+    const codeById = new Map((await db.select().from(ledgerAccounts)).map((row) => [row.id, row.code]));
+    const reversalEntries = (await db.select().from(ledgerEntries)).filter(
+      (row) => row.voucherId === reversal.voucherId,
+    );
+    expect(reversalEntries).toHaveLength(2);
+    expect(reversalEntries.every((row) => row.paise === 25000n)).toBe(true);
+    expect(reversalEntries.find((row) => codeById.get(row.accountId) === 'CASH')!.direction).toBe(
+      'credit',
+    );
+    expect(
+      reversalEntries.find((row) => codeById.get(row.accountId) === 'SAVINGS_LIABILITY')!.direction,
+    ).toBe('debit');
+    expect(
+      (await db.select().from(ledgerEntries)).filter((row) =>
+        entrySnapshots.some((entry) => entry.id === row.id),
+      ),
+    ).toEqual(entrySnapshots);
+
+    const [updated] = await db
+      .select()
+      .from(savingAccounts)
+      .where(eq(savingAccounts.id, account.id));
+    expect(updated!.balancePaise).toBe(0n);
+    expect(await listTransactionReversals(account.id, reverserId)).toEqual({
+      [original!.voucherId]: reversal.id,
+    });
+
+    const logs = await db.select().from(auditLogs);
+    const reversalLog = logs.find((row) => row.action === 'saving_transaction.reversal')!;
+    expect(reversalLog).toMatchObject({
+      actorId: reverserId,
+      branchId: karnataka,
+      entityType: 'saving_transaction',
+      entityId: reversal.id,
+    });
+    expect(reversalLog.after).toMatchObject({
+      type: 'reversal',
+      paise: '-25000',
+      balancePaise: '0',
+      originalTransactionId: original!.id,
+      originalVoucherId: original!.voucherId,
+      voucherId: reversal.voucherId,
+      reason,
+    });
+    expect(logs.map((row) => row.action).sort()).toEqual([
+      'saving_transaction.deposit',
+      'saving_transaction.reversal',
+      'voucher.post',
+      'voucher.reverse',
+    ]);
+  });
+
+  it('credits the balance back when a withdrawal is reversed', async () => {
+    const actorId = await createTransactor();
+    const reverserId = await createReverser();
+    const account = await insertAccount(karnataka, 'KA-000001');
+    await verifyRules(karnataka);
+    await insertPostingAccounts(karnataka);
+    await deposit({ accountId: account.id, paise: 100n }, actorId);
+    await withdraw({ accountId: account.id, paise: 40n }, actorId);
+    const withdrawal = (await db.select().from(savingTransactions)).find(
+      (row) => row.type === 'withdrawal',
+    )!;
+
+    const result = await reverseSavingTransaction(withdrawal.id, 'Wrong withdrawal', reverserId);
+
+    const reversal = (await db.select().from(savingTransactions)).find(
+      (row) => row.id === result.transactionId,
+    )!;
+    // The appended row negates the original amount; the balance credit is
+    // derived from the original type, so the withdrawal is undone.
+    expect(reversal.paise).toBe(-withdrawal.paise);
+    const [updated] = await db
+      .select()
+      .from(savingAccounts)
+      .where(eq(savingAccounts.id, account.id));
+    expect(updated!.balancePaise).toBe(100n);
+    expect((await db.select().from(savingTransactions)).find((row) => row.id === withdrawal.id)).toEqual(
+      withdrawal,
+    );
+  });
+
+  it('denies an actor without savings.reverse and one scoped to another branch', async () => {
+    const actorId = await createTransactor();
+    const noReverseId = await createTransactor();
+    const outsiderId = await createReverser([maharashtra]);
+    const account = await insertAccount(karnataka, 'KA-000001');
+    await verifyRules(karnataka);
+    await insertPostingAccounts(karnataka);
+    await deposit({ accountId: account.id, paise: 250n }, actorId);
+    const [transaction] = await db.select().from(savingTransactions);
+    const before = await moneyRowCounts();
+
+    await expect(reverseSavingTransaction(transaction!.id, 'Mistake', noReverseId)).rejects.toBeInstanceOf(
+      ForbiddenError,
+    );
+    await expect(reverseSavingTransaction(transaction!.id, 'Mistake', outsiderId)).rejects.toBeInstanceOf(
+      ForbiddenError,
+    );
+    expect(await moneyRowCounts()).toEqual(before);
+    const [unchanged] = await db
+      .select()
+      .from(savingAccounts)
+      .where(eq(savingAccounts.id, account.id));
+    expect(unchanged!.balancePaise).toBe(250n);
+  });
+
+  it('rejects a second reversal of the same transaction', async () => {
+    const actorId = await createTransactor();
+    const reverserId = await createReverser();
+    const account = await insertAccount(karnataka, 'KA-000001');
+    await verifyRules(karnataka);
+    await insertPostingAccounts(karnataka);
+    await deposit({ accountId: account.id, paise: 500n }, actorId);
+    const [transaction] = await db.select().from(savingTransactions);
+
+    await reverseSavingTransaction(transaction!.id, 'Duplicate deposit', reverserId);
+    const before = await moneyRowCounts();
+
+    await expect(
+      reverseSavingTransaction(transaction!.id, 'Duplicate deposit again', reverserId),
+    ).rejects.toBeInstanceOf(TransactionAlreadyReversedError);
+    expect(await moneyRowCounts()).toEqual(before);
+    expect(await db.select().from(savingTransactions)).toHaveLength(2);
+    const [updated] = await db
+      .select()
+      .from(savingAccounts)
+      .where(eq(savingAccounts.id, account.id));
+    expect(updated!.balancePaise).toBe(0n);
+  });
+
+  it('rolls back the reversal voucher, row and balance when a later write fails', async () => {
+    const actorId = await createTransactor();
+    const reverserId = await createReverser();
+    const account = await insertAccount(karnataka, 'KA-000001');
+    await verifyRules(karnataka);
+    await insertPostingAccounts(karnataka);
+    await deposit({ accountId: account.id, paise: 700n }, actorId);
+    const [transaction] = await db.select().from(savingTransactions);
+    const before = await moneyRowCounts();
+
+    auditFailure.enabled = true;
+    try {
+      await expect(
+        reverseSavingTransaction(transaction!.id, 'Bad entry', reverserId),
+      ).rejects.toThrow(/simulated audit failure/);
+    } finally {
+      auditFailure.enabled = false;
+    }
+
+    expect(await moneyRowCounts()).toEqual(before);
+    const [unchanged] = await db
+      .select()
+      .from(savingAccounts)
+      .where(eq(savingAccounts.id, account.id));
+    expect(unchanged!.balancePaise).toBe(700n);
+    expect(await listTransactionReversals(account.id, reverserId)).toEqual({});
+  });
+
+  it('refuses a reversal that would drive the balance below zero and writes nothing', async () => {
+    const actorId = await createTransactor();
+    const reverserId = await createReverser();
+    const account = await insertAccount(karnataka, 'KA-000001');
+    await verifyRules(karnataka);
+    await insertPostingAccounts(karnataka);
+    await deposit({ accountId: account.id, paise: 100n }, actorId);
+    await withdraw({ accountId: account.id, paise: 90n }, actorId);
+    const depositRow = (await db.select().from(savingTransactions)).find(
+      (row) => row.type === 'deposit',
+    )!;
+    const before = await moneyRowCounts();
+
+    await expect(
+      reverseSavingTransaction(depositRow.id, 'Deposit was wrong', reverserId),
+    ).rejects.toBeInstanceOf(InsufficientBalanceError);
+    expect(await moneyRowCounts()).toEqual(before);
+    const [unchanged] = await db
+      .select()
+      .from(savingAccounts)
+      .where(eq(savingAccounts.id, account.id));
+    expect(unchanged!.balancePaise).toBe(10n);
+  });
+
+  it('fails closed when the branch rules are not verified and rejects a blank reason', async () => {
+    const actorId = await createTransactor();
+    const reverserId = await createReverser();
+    const account = await insertAccount(karnataka, 'KA-000001');
+    await verifyRules(karnataka);
+    await insertPostingAccounts(karnataka);
+    await deposit({ accountId: account.id, paise: 300n }, actorId);
+    const [transaction] = await db.select().from(savingTransactions);
+    await db.delete(ruleConfigs).where(eq(ruleConfigs.branchId, karnataka));
+    const before = await moneyRowCounts();
+
+    await expect(
+      reverseSavingTransaction(transaction!.id, '   ', reverserId),
+    ).rejects.toThrow(/reason/i);
+    await expect(reverseSavingTransaction(transaction!.id, 'Mistake', reverserId)).rejects.toBeInstanceOf(
+      RulesNotVerifiedError,
+    );
+    expect(await moneyRowCounts()).toEqual(before);
   });
 });
