@@ -4,6 +4,7 @@ import {
   branches,
   db,
   ledgerAccounts,
+  ledgerEntries,
   members,
   savingAccounts,
   savingSchemes,
@@ -446,6 +447,55 @@ export async function getAccount(id: string, actorId: string): Promise<SavingAcc
   }
   assertBranchAccess(actor, account.branchId);
   return account;
+}
+
+/**
+ * Phase 1A verification gate. Read-only and test-only: it never runs in a
+ * production flow and never repairs a balance. For every supplied account it
+ * asserts that the cached `balancePaise` equals the signed sum of the
+ * SAVINGS_LIABILITY entries on the vouchers linked to that account's
+ * transactions (credits add, debits subtract, reversals append flipped entries).
+ */
+export async function assertSavingsBalancesReconciled(
+  accounts: readonly SavingAccount[],
+): Promise<void> {
+  for (const account of accounts) {
+    const transactions = await db
+      .select({ voucherId: savingTransactions.voucherId })
+      .from(savingTransactions)
+      .where(eq(savingTransactions.accountId, account.id));
+    const voucherIds = [...new Set(transactions.map((row) => row.voucherId))];
+    let signedPaise = 0n;
+    if (voucherIds.length > 0) {
+      const entries = await db
+        .select({ direction: ledgerEntries.direction, paise: ledgerEntries.paise })
+        .from(ledgerEntries)
+        .innerJoin(ledgerAccounts, eq(ledgerEntries.accountId, ledgerAccounts.id))
+        .where(
+          and(
+            inArray(ledgerEntries.voucherId, voucherIds),
+            eq(ledgerAccounts.code, SAVINGS_LIABILITY_CODE),
+          ),
+        );
+      for (const entry of entries) {
+        if (entry.direction === 'credit') {
+          signedPaise += entry.paise;
+        } else if (entry.direction === 'debit') {
+          signedPaise -= entry.paise;
+        } else {
+          throw new Error(
+            `Unexpected ledger direction "${entry.direction}" for savings account ${account.accountNo}`,
+          );
+        }
+      }
+    }
+    if (signedPaise !== account.balancePaise) {
+      throw new Error(
+        `Savings account ${account.accountNo} does not reconcile: balance ${account.balancePaise} paise, ` +
+          `voucher entries ${signedPaise} paise`,
+      );
+    }
+  }
 }
 
 const LIKE_ESCAPE = /[\\%_]/g;

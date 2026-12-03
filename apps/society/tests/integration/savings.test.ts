@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   auditLogs,
@@ -27,6 +27,7 @@ import { PERMISSIONS } from '../../src/lib/rbac/permissions';
 import { RulesNotVerifiedError } from '../../src/lib/rules/gate';
 import {
   AccountClosedError,
+  assertSavingsBalancesReconciled,
   createScheme,
   deposit,
   DuplicateSchemeCodeError,
@@ -1223,5 +1224,106 @@ describe('reverseSavingTransaction', () => {
       RulesNotVerifiedError,
     );
     expect(await moneyRowCounts()).toEqual(before);
+  });
+});
+
+describe('Phase 1A reconciliation gate', () => {
+  /** Distinct scheme codes so several accounts can share one branch. */
+  async function insertReconAccount(branchId: string, accountNo: string) {
+    const member = await insertMember(branchId, accountNo);
+    const scheme = await insertScheme(branchId, `${accountNo.replace(/-/g, '_')}_REG`);
+    const [account] = await db
+      .insert(savingAccounts)
+      .values({
+        branchId,
+        memberId: member.id,
+        schemeId: scheme.id,
+        accountNo,
+        status: 'active',
+        balancePaise: 0n,
+        openedOn: '2026-01-01',
+      })
+      .returning();
+    return account!;
+  }
+
+  /** Independent signed-sum calculation: credits add, debits subtract. */
+  async function signedLiabilityPaise(accountId: string, branchId: string): Promise<bigint> {
+    const [liability] = await db
+      .select()
+      .from(ledgerAccounts)
+      .where(and(eq(ledgerAccounts.branchId, branchId), eq(ledgerAccounts.code, 'SAVINGS_LIABILITY')));
+    const rows = await db
+      .select({ voucherId: savingTransactions.voucherId })
+      .from(savingTransactions)
+      .where(eq(savingTransactions.accountId, accountId));
+    const voucherIds = rows.map((row) => row.voucherId);
+    if (voucherIds.length === 0) {
+      return 0n;
+    }
+    const entries = await db
+      .select()
+      .from(ledgerEntries)
+      .where(and(inArray(ledgerEntries.voucherId, voucherIds), eq(ledgerEntries.accountId, liability!.id)));
+    return entries.reduce(
+      (sum, entry) => (entry.direction === 'credit' ? sum + entry.paise : sum - entry.paise),
+      0n,
+    );
+  }
+
+  it('matches every balance to its voucher entries and refuses a stale balance without repairing it', async () => {
+    const actorId = await createTransactor();
+    const reverserId = await createReverser();
+    // A viewer with both branches lets the list see every account, like the
+    // dashboard count does for a session actor with branch access.
+    const viewerId = await createActor(await createRole('all-branch-viewer', [VIEW]), [
+      karnataka,
+      maharashtra,
+    ]);
+    const first = await insertReconAccount(karnataka, 'KA-000001');
+    const second = await insertReconAccount(karnataka, 'KA-000002');
+    await insertReconAccount(maharashtra, 'MH-000001');
+    await verifyRules(karnataka);
+    await insertPostingAccounts(karnataka);
+
+    await deposit({ accountId: first.id, paise: 12345n }, actorId);
+    await withdraw({ accountId: first.id, paise: 345n }, actorId);
+    await deposit({ accountId: second.id, paise: 500n }, actorId);
+    const withdrawal = (await db.select().from(savingTransactions)).find(
+      (row) => row.type === 'withdrawal',
+    )!;
+    await reverseSavingTransaction(withdrawal.id, 'Wrong withdrawal', reverserId);
+
+    const accounts = await listAccounts({ page: 1 }, viewerId);
+    expect(accounts.total).toBe(3);
+    expect(
+      await Promise.all(
+        accounts.rows.map(async (account) => [
+          account.accountNo,
+          account.balancePaise,
+          await signedLiabilityPaise(account.id, account.branchId),
+        ] as const),
+      ),
+    ).toEqual([
+      ['KA-000001', 12345n, 12345n],
+      ['KA-000002', 500n, 500n],
+      ['MH-000001', 0n, 0n],
+    ]);
+    await expect(assertSavingsBalancesReconciled(accounts.rows)).resolves.toBeUndefined();
+
+    // A stale cached balance must fail the gate, and the gate must not repair it.
+    await db
+      .update(savingAccounts)
+      .set({ balancePaise: 12344n })
+      .where(eq(savingAccounts.id, first.id));
+    const stale = await listAccounts({ page: 1 }, viewerId);
+    await expect(assertSavingsBalancesReconciled(stale.rows)).rejects.toThrow(
+      /KA-000001 does not reconcile/,
+    );
+    const [unchanged] = await db
+      .select()
+      .from(savingAccounts)
+      .where(eq(savingAccounts.id, first.id));
+    expect(unchanged!.balancePaise).toBe(12344n);
   });
 });

@@ -61,5 +61,19 @@ test.describe('savings transactions', () => {
     await expect(table).toContainText('Correction');
     await expect(table).toContainText('Reversed');
     await expect(page.getByText('₹0.00').first()).toBeVisible();
+
+    // Phase 1A navigation and live dashboard count verification gate.
+    const nav = page.getByRole('navigation', { name: 'Main navigation' });
+    await expect(nav.getByRole('link', { name: 'Savings schemes' })).toBeVisible();
+    await expect(nav.getByRole('link', { name: 'Savings accounts' })).toBeVisible();
+    await nav.getByRole('link', { name: 'Savings accounts' }).click();
+    await expect(page).toHaveURL(/\/savings\/accounts/);
+
+    await page.goto('/');
+    await expect(page.getByTestId('dashboard-savings-account-count')).toBeVisible();
+    const shownCount = Number(
+      await page.getByTestId('dashboard-savings-account-count').innerText(),
+    );
+    expect(shownCount).toBeGreaterThanOrEqual(1);
   });
 });
