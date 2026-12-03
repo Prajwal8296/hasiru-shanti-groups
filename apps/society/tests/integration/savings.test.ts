@@ -1057,6 +1057,94 @@ describe('withdraw', () => {
   });
 });
 
+describe('idempotent savings postings', () => {
+  it('posts a deposit once when the same request id is retried', async () => {
+    const actorId = await createTransactor();
+    const account = await insertAccount(karnataka, 'KA-000001');
+    await verifyRules(karnataka);
+    await insertPostingAccounts(karnataka);
+    const requestId = randomUUID();
+
+    const first = await deposit({ accountId: account.id, paise: 100n, requestId }, actorId);
+    const retry = await deposit({ accountId: account.id, paise: 100n, requestId }, actorId);
+
+    expect(retry.transactionId).toBe(first.transactionId);
+    expect(retry.balancePaise).toBe(100n);
+    expect(await db.select().from(savingTransactions)).toHaveLength(1);
+    expect(await db.select().from(vouchers)).toHaveLength(1);
+    expect(await db.select().from(ledgerEntries)).toHaveLength(2);
+    const postingAudits = (await db.select().from(auditLogs)).filter(
+      (row) => row.action === 'saving_transaction.deposit',
+    );
+    expect(postingAudits).toHaveLength(1);
+    const [updated] = await db
+      .select()
+      .from(savingAccounts)
+      .where(eq(savingAccounts.id, account.id));
+    expect(updated!.balancePaise).toBe(100n);
+  });
+
+  it('posts twice when the request ids differ', async () => {
+    const actorId = await createTransactor();
+    const account = await insertAccount(karnataka, 'KA-000001');
+    await verifyRules(karnataka);
+    await insertPostingAccounts(karnataka);
+
+    const first = await deposit(
+      { accountId: account.id, paise: 100n, requestId: randomUUID() },
+      actorId,
+    );
+    const second = await deposit(
+      { accountId: account.id, paise: 100n, requestId: randomUUID() },
+      actorId,
+    );
+
+    expect(second.transactionId).not.toBe(first.transactionId);
+    expect(second.balancePaise).toBe(200n);
+    expect(await db.select().from(savingTransactions)).toHaveLength(2);
+    const [updated] = await db
+      .select()
+      .from(savingAccounts)
+      .where(eq(savingAccounts.id, account.id));
+    expect(updated!.balancePaise).toBe(200n);
+  });
+
+  it('allows the same request id on a different account', async () => {
+    const actorId = await createTransactor();
+    const first = await insertAccount(karnataka, 'KA-000001');
+    const second = await insertAccount(karnataka, 'KB-000001');
+    await verifyRules(karnataka);
+    await insertPostingAccounts(karnataka);
+    const requestId = randomUUID();
+
+    const firstPost = await deposit({ accountId: first.id, paise: 100n, requestId }, actorId);
+    const secondPost = await deposit({ accountId: second.id, paise: 100n, requestId }, actorId);
+
+    expect(secondPost.transactionId).not.toBe(firstPost.transactionId);
+    expect(await db.select().from(savingTransactions)).toHaveLength(2);
+    const balances = await db
+      .select({ accountId: savingAccounts.id, balancePaise: savingAccounts.balancePaise })
+      .from(savingAccounts);
+    expect(
+      balances.sort((a, b) => a.accountId.localeCompare(b.accountId)).map((row) => row.balancePaise),
+    ).toEqual([100n, 100n]);
+  });
+
+  it('posts twice when no request id is supplied', async () => {
+    const actorId = await createTransactor();
+    const account = await insertAccount(karnataka, 'KA-000001');
+    await verifyRules(karnataka);
+    await insertPostingAccounts(karnataka);
+
+    const first = await deposit({ accountId: account.id, paise: 100n }, actorId);
+    const second = await deposit({ accountId: account.id, paise: 100n }, actorId);
+
+    expect(second.transactionId).not.toBe(first.transactionId);
+    expect(second.balancePaise).toBe(200n);
+    expect(await db.select().from(savingTransactions)).toHaveLength(2);
+  });
+});
+
 describe('listTransactions', () => {
   it('shows only the requested account, refuses other branches and requires savings.view', async () => {
     const actorId = await createTransactor([karnataka, maharashtra]);

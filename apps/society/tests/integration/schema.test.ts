@@ -510,6 +510,8 @@ describe('savings schema migration', () => {
         'saving_transactions.type': 'USER-DEFINED',
         'saving_transactions.paise': 'bigint',
         'saving_transactions.actor_id': 'uuid',
+        'saving_transactions.request_id': 'text',
+        'saving_transactions.reason': 'text',
         'saving_transactions.created_at': 'timestamp with time zone',
         'saving_transactions.updated_at': 'timestamp with time zone',
       };
@@ -546,9 +548,16 @@ describe('savings schema migration', () => {
       expect(indexes.get('saving_transactions_account_id_created_at_idx')).toContain(
         '(account_id, created_at)',
       );
+      expect(indexes.get('saving_transactions_account_request_unique')).toContain(
+        '(account_id, request_id)',
+      );
+      expect(indexes.get('saving_transactions_account_request_unique')).toContain(
+        'WHERE (request_id IS NOT NULL)',
+      );
       for (const name of [
         'saving_schemes_branch_code_unique',
         'saving_accounts_branch_account_no_unique',
+        'saving_transactions_account_request_unique',
       ]) {
         expect(indexes.get(name), `${name} should be unique`).toContain('CREATE UNIQUE INDEX');
       }

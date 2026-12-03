@@ -1,11 +1,12 @@
+import { randomUUID } from 'node:crypto';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
-import { Button } from '../../../../../components/ui/button';
 import { Card, CardDescription, CardTitle } from '../../../../../components/ui/card';
 import { FormField } from '../../../../../components/ui/form-field';
 import { Input } from '../../../../../components/ui/input';
+import { SubmitButton } from '../../../../../components/ui/submit-button';
 import {
   Table,
   TableBody,
@@ -70,10 +71,15 @@ export default async function SavingsAccountDetailPage({ params, searchParams }:
   // refuse a transaction id that is not part of this account.
   const transactionIds = transactions.map((row) => row.id);
   const detailPath = `/savings/accounts/${account.id}`;
+  // One posting token per rendered form. A retry (double click or browser
+  // resubmit) replays the first movement instead of posting the same cash again.
+  const depositRequestId = randomUUID();
+  const withdrawRequestId = randomUUID();
 
   function parsePost(formData: FormData) {
     const amount = formData.get('amount');
     const memo = formData.get('memo');
+    const requestId = formData.get('requestId');
     let paise: bigint;
     try {
       paise = displayToPaise(typeof amount === 'string' ? amount : '');
@@ -84,6 +90,7 @@ export default async function SavingsAccountDetailPage({ params, searchParams }:
       accountId: account.id,
       paise,
       memo: typeof memo === 'string' && memo.trim() ? memo.trim() : undefined,
+      requestId: typeof requestId === 'string' && requestId ? requestId : undefined,
     });
   }
 
@@ -201,6 +208,7 @@ export default async function SavingsAccountDetailPage({ params, searchParams }:
             <CardTitle>Deposit</CardTitle>
             <CardDescription>Post cash into this account.</CardDescription>
             <form action={depositAction} className="mt-4 grid gap-4">
+              <input type="hidden" name="requestId" value={depositRequestId} />
               <FormField id="deposit-amount" label="Amount (₹)" required hint="Rupees with at most two decimals.">
                 <Input
                   id="deposit-amount"
@@ -218,7 +226,7 @@ export default async function SavingsAccountDetailPage({ params, searchParams }:
                 <Input id="deposit-memo" name="memo" type="text" maxLength={500} autoComplete="off" />
               </FormField>
               <div>
-                <Button type="submit">Post deposit</Button>
+                <SubmitButton>Post deposit</SubmitButton>
               </div>
             </form>
           </Card>
@@ -226,6 +234,7 @@ export default async function SavingsAccountDetailPage({ params, searchParams }:
             <CardTitle>Withdraw</CardTitle>
             <CardDescription>Post cash out of this account, up to its balance.</CardDescription>
             <form action={withdrawAction} className="mt-4 grid gap-4">
+              <input type="hidden" name="requestId" value={withdrawRequestId} />
               <FormField id="withdraw-amount" label="Amount (₹)" required hint="Rupees with at most two decimals.">
                 <Input
                   id="withdraw-amount"
@@ -243,7 +252,7 @@ export default async function SavingsAccountDetailPage({ params, searchParams }:
                 <Input id="withdraw-memo" name="memo" type="text" maxLength={500} autoComplete="off" />
               </FormField>
               <div>
-                <Button type="submit">Post withdrawal</Button>
+                <SubmitButton>Post withdrawal</SubmitButton>
               </div>
             </form>
           </Card>
@@ -306,9 +315,9 @@ export default async function SavingsAccountDetailPage({ params, searchParams }:
                                 placeholder="Why reverse?"
                               />
                             </FormField>
-                            <Button type="submit" variant="secondary" size="sm">
+                            <SubmitButton variant="secondary" size="sm" pendingLabel="Reversing…">
                               Reverse
-                            </Button>
+                            </SubmitButton>
                           </form>
                         ) : (
                           <span className="text-slate-600">—</span>

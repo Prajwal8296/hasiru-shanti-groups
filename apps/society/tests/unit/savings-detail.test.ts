@@ -1,0 +1,129 @@
+import { eq } from 'drizzle-orm';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const { cookieStore } = vi.hoisted(() => ({
+  cookieStore: new Map<string, string>(),
+}));
+
+vi.mock('next/headers', () => ({
+  cookies: async () => ({
+    get: (name: string) => {
+      const value = cookieStore.get(name);
+      return value === undefined ? undefined : { name, value };
+    },
+  }),
+}));
+
+vi.mock('next/navigation', () => ({
+  redirect: (path: string) => {
+    const error = new Error(`redirect:${path}`) as Error & { digest?: string };
+    error.digest = `NEXT_REDIRECT;${path}`;
+    throw error;
+  },
+}));
+
+import SavingsAccountDetailPage from '../../src/app/(app)/savings/accounts/[id]/page';
+import {
+  branches,
+  db,
+  members,
+  savingAccounts,
+  savingSchemes,
+  society,
+  users,
+} from '../../src/db';
+import { seed } from '../../src/db/seed';
+import { createSession, SESSION_COOKIE_NAME } from '../../src/lib/auth/sessions';
+import { invalidatePermissionCache } from '../../src/lib/rbac/guards';
+import { createTestDb } from '../helpers/db';
+
+let closeDb: () => Promise<void>;
+
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+beforeEach(async () => {
+  const test = await createTestDb();
+  closeDb = test.close;
+  cookieStore.clear();
+  invalidatePermissionCache();
+});
+
+afterEach(async () => {
+  invalidatePermissionCache();
+  cookieStore.clear();
+  await closeDb();
+});
+
+/** Seed the demo tenant, open an account for the demo member and sign in the admin. */
+async function seedAccount(): Promise<string> {
+  await seed(db);
+  const [admin] = await db.select().from(users).where(eq(users.email, 'demo@hasirushanti.in'));
+  const [branch] = await db.select().from(branches).where(eq(branches.code, 'KA'));
+  const [tenant] = await db.select().from(society);
+  if (!admin || !branch || !tenant) {
+    throw new Error('seed did not create the demo admin, KA branch and society');
+  }
+  const [member] = await db
+    .select()
+    .from(members)
+    .where(eq(members.memberNo, 'KA-000001'));
+  if (!member) {
+    throw new Error('seed did not create the demo member');
+  }
+  const [scheme] = await db
+    .insert(savingSchemes)
+    .values({
+      societyId: tenant.id,
+      branchId: branch.id,
+      code: 'REG',
+      name: 'Regular',
+      rateBps: 500,
+    })
+    .returning();
+  const [account] = await db
+    .insert(savingAccounts)
+    .values({
+      branchId: branch.id,
+      memberId: member.id,
+      schemeId: scheme!.id,
+      accountNo: 'KA-SB-000001',
+      status: 'active',
+      balancePaise: 0n,
+      openedOn: '2026-01-01',
+    })
+    .returning();
+  if (!account) {
+    throw new Error('test account insert did not return a row');
+  }
+  const { token } = await createSession(admin.id);
+  cookieStore.set(SESSION_COOKIE_NAME, token);
+  return account.id;
+}
+
+async function renderDetail(accountId: string): Promise<string> {
+  return renderToStaticMarkup(
+    await SavingsAccountDetailPage({
+      params: Promise.resolve({ id: accountId }),
+      searchParams: Promise.resolve({}),
+    }),
+  );
+}
+
+describe('savings account detail posting tokens', () => {
+  it('renders a distinct request id for the deposit and withdrawal forms', async () => {
+    const accountId = await seedAccount();
+
+    const html = await renderDetail(accountId);
+
+    const requestIds = [...html.matchAll(/<input[^>]*name="requestId"[^>]*value="([^"]+)"/g)].map(
+      (match) => match[1]!,
+    );
+    expect(requestIds).toHaveLength(2);
+    expect(new Set(requestIds).size).toBe(2);
+    expect(requestIds.every((value) => UUID_PATTERN.test(value))).toBe(true);
+    expect(html).toContain('Post deposit');
+    expect(html).toContain('Post withdrawal');
+  });
+});

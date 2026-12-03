@@ -15,7 +15,7 @@ import {
   type User,
 } from '../../db';
 import { appendAudit } from '../audit';
-import { isUniqueViolation } from '../db/errors';
+import { isUniqueViolation, uniqueViolationConstraint } from '../db/errors';
 import { formatMemberNo } from '../ids';
 import {
   postEntriesInTx,
@@ -58,6 +58,7 @@ export const savingTransactionSchema = z.object({
   accountId: z.uuid(),
   paise: z.bigint().refine((value) => value > 0n, 'Amount must be a positive integer in paise'),
   memo: z.string().trim().max(500).optional(),
+  requestId: z.uuid().optional(),
 });
 export type SavingTransactionInput = z.input<typeof savingTransactionSchema>;
 
@@ -557,6 +558,38 @@ async function ensurePostingAccounts(
 }
 
 /**
+ * Find the already-committed row for a posting token, scoped to its account.
+ * Replays return the stored transaction id and the account's current balance,
+ * so a retried form submission never posts the same money twice.
+ */
+async function findReplay(
+  tx: Db,
+  accountId: string,
+  requestId: string,
+): Promise<{ transactionId: string; balancePaise: bigint } | null> {
+  const [row] = await tx
+    .select({ id: savingTransactions.id, balancePaise: savingAccounts.balancePaise })
+    .from(savingTransactions)
+    .innerJoin(savingAccounts, eq(savingAccounts.id, savingTransactions.accountId))
+    .where(
+      and(
+        eq(savingTransactions.accountId, accountId),
+        eq(savingTransactions.requestId, requestId),
+      ),
+    )
+    .limit(1);
+  return row ? { transactionId: row.id, balancePaise: row.balancePaise } : null;
+}
+
+/** Replay a posting token after a concurrent duplicate lost the unique race. */
+export async function replaySavingRequest(
+  accountId: string,
+  requestId: string,
+): Promise<{ transactionId: string; balancePaise: bigint } | null> {
+  return findReplay(db, accountId, requestId);
+}
+
+/**
  * Deposit and withdrawal share one atomic path: the gate, actor re-check,
  * balance check, voucher, transaction row, balance update and audit all live in
  * a single transaction. A refused movement therefore leaves zero rows behind.
@@ -566,131 +599,160 @@ async function moveMoney(
   actorId: string,
   type: MoneyMovement,
 ): Promise<{ transactionId: string; balancePaise: bigint }> {
+  // Parse before the transaction so the duplicate-key catch below can inspect
+  // the request token even when the insert never returned a row.
+  const data = savingTransactionSchema.parse(input);
   // Refresh grants before opening the transaction. PGlite runs queries from
   // the shared connection serially, so a cache refresh issued while the
   // transaction holds its advisory lock would deadlock against itself.
   const actor = await authorizeActor(actorId, PERMISSIONS.SAVINGS_TRANSACT);
 
-  return db.transaction(async (tx) => {
-    // Every binding validation lives inside the same transaction as the writes.
-    const data = savingTransactionSchema.parse(input);
-    const [account] = await tx
-      .select()
-      .from(savingAccounts)
-      .where(eq(savingAccounts.id, data.accountId))
-      .limit(1);
-    if (!account) {
-      throw new Error(`Saving account not found: ${data.accountId}`);
-    }
-
-    // The branch-aware go-live gate runs before any write in the transaction.
-    await assertRulesVerifiedInTx(tx, account.branchId);
-    // Re-authorize from the role_permissions/permissions and user_branches rows
-    // read through this transaction. The cache refreshed before the
-    // transaction is deliberately not trusted here: a grant or branch
-    // assignment revoked in that window must stop this posting.
-    await assertTxAccess(tx, actor.id, PERMISSIONS.SAVINGS_TRANSACT, account.branchId);
-
-    if (account.status !== 'active') {
-      throw new AccountClosedError(account.accountNo);
-    }
-    if (type === 'withdrawal' && account.balancePaise < data.paise) {
-      throw new InsufficientBalanceError(account.accountNo, account.balancePaise, data.paise);
-    }
-
-    const label = type === 'deposit' ? 'Deposit' : 'Withdrawal';
-    const memo = data.memo
-      ? `${label} ${account.accountNo}: ${data.memo}`.slice(0, 500)
-      : `${label} ${account.accountNo}`.slice(0, 500);
-    const { cashId, liabilityId } = await ensurePostingAccounts(tx, account.branchId);
-    const { voucherId } = await postEntriesInTx(tx, {
-      branchId: account.branchId,
-      memo,
-      actorId: actor.id,
-      entries: [
-        {
-          accountId: type === 'deposit' ? cashId : liabilityId,
-          direction: 'debit',
-          paise: data.paise,
-        },
-        {
-          accountId: type === 'deposit' ? liabilityId : cashId,
-          direction: 'credit',
-          paise: data.paise,
-        },
-      ],
-    });
-
-    const [transaction] = await tx
-      .insert(savingTransactions)
-      .values({
-        branchId: account.branchId,
-        accountId: account.id,
-        voucherId,
-        type,
-        paise: data.paise,
-        actorId: actor.id,
-      })
-      .returning();
-    if (!transaction) {
-      throw new Error('Saving transaction insert did not return a row');
-    }
-
-    // Re-check status at write time: the account read above is a snapshot and
-    // a close can land between that read and this UPDATE. A zero-row update
-    // rolls back the voucher, transaction row and audit written above.
-    const predicates = [eq(savingAccounts.id, account.id), eq(savingAccounts.status, 'active')];
-    if (type === 'withdrawal') {
-      predicates.push(gte(savingAccounts.balancePaise, data.paise));
-    }
-    const [updated] = await tx
-      .update(savingAccounts)
-      .set({
-        balancePaise:
-          type === 'deposit'
-            ? sql`${savingAccounts.balancePaise} + ${data.paise}`
-            : sql`${savingAccounts.balancePaise} - ${data.paise}`,
-        updatedAt: new Date(),
-      })
-      .where(and(...predicates))
-      .returning({ balancePaise: savingAccounts.balancePaise });
-    if (!updated) {
-      const [current] = await tx
-        .select({ status: savingAccounts.status, balancePaise: savingAccounts.balancePaise })
+  try {
+    return await db.transaction(async (tx) => {
+      // Every binding validation lives inside the same transaction as the writes.
+      const [account] = await tx
+        .select()
         .from(savingAccounts)
-        .where(eq(savingAccounts.id, account.id))
+        .where(eq(savingAccounts.id, data.accountId))
         .limit(1);
-      if (!current) {
-        throw new Error(`Saving account not found: ${account.id}`);
+      if (!account) {
+        throw new Error(`Saving account not found: ${data.accountId}`);
       }
-      if (current.status !== 'active') {
+
+      // Re-authorize from the role_permissions/permissions and user_branches
+      // rows read through this transaction. The cache refreshed before the
+      // transaction is deliberately not trusted here: a grant or branch
+      // assignment revoked in that window must stop this posting. This is a
+      // read, so it runs before the go-live gate.
+      await assertTxAccess(tx, actor.id, PERMISSIONS.SAVINGS_TRANSACT, account.branchId);
+
+      // A retried submission returns the already-committed movement without
+      // writing another voucher, row, balance change or audit entry.
+      if (data.requestId) {
+        const replay = await findReplay(tx, account.id, data.requestId);
+        if (replay) {
+          return replay;
+        }
+      }
+
+      // The branch-aware go-live gate runs before any write in the transaction.
+      await assertRulesVerifiedInTx(tx, account.branchId);
+
+      if (account.status !== 'active') {
         throw new AccountClosedError(account.accountNo);
       }
-      // A concurrent withdrawal took the balance between the read and update.
-      throw new InsufficientBalanceError(account.accountNo, current.balancePaise, data.paise);
-    }
+      if (type === 'withdrawal' && account.balancePaise < data.paise) {
+        throw new InsufficientBalanceError(account.accountNo, account.balancePaise, data.paise);
+      }
 
-    await appendAudit(
-      {
-        actorId: actor.id,
+      const label = type === 'deposit' ? 'Deposit' : 'Withdrawal';
+      const memo = data.memo
+        ? `${label} ${account.accountNo}: ${data.memo}`.slice(0, 500)
+        : `${label} ${account.accountNo}`.slice(0, 500);
+      const { cashId, liabilityId } = await ensurePostingAccounts(tx, account.branchId);
+      const { voucherId } = await postEntriesInTx(tx, {
         branchId: account.branchId,
-        action: `saving_transaction.${type}`,
-        entityType: 'saving_transaction',
-        entityId: transaction.id,
-        before: { balancePaise: account.balancePaise.toString() },
-        after: {
-          accountNo: account.accountNo,
-          type,
-          paise: data.paise.toString(),
-          balancePaise: updated.balancePaise.toString(),
-          voucherId,
-        },
-      },
-      tx,
-    );
+        memo,
+        actorId: actor.id,
+        entries: [
+          {
+            accountId: type === 'deposit' ? cashId : liabilityId,
+            direction: 'debit',
+            paise: data.paise,
+          },
+          {
+            accountId: type === 'deposit' ? liabilityId : cashId,
+            direction: 'credit',
+            paise: data.paise,
+          },
+        ],
+      });
 
-    return { transactionId: transaction.id, balancePaise: updated.balancePaise };
-  });
+      const [transaction] = await tx
+        .insert(savingTransactions)
+        .values({
+          branchId: account.branchId,
+          accountId: account.id,
+          voucherId,
+          type,
+          paise: data.paise,
+          actorId: actor.id,
+          requestId: data.requestId ?? null,
+        })
+        .returning();
+      if (!transaction) {
+        throw new Error('Saving transaction insert did not return a row');
+      }
+
+      // Re-check status at write time: the account read above is a snapshot and
+      // a close can land between that read and this UPDATE. A zero-row update
+      // rolls back the voucher, transaction row and audit written above.
+      const predicates = [eq(savingAccounts.id, account.id), eq(savingAccounts.status, 'active')];
+      if (type === 'withdrawal') {
+        predicates.push(gte(savingAccounts.balancePaise, data.paise));
+      }
+      const [updated] = await tx
+        .update(savingAccounts)
+        .set({
+          balancePaise:
+            type === 'deposit'
+              ? sql`${savingAccounts.balancePaise} + ${data.paise}`
+              : sql`${savingAccounts.balancePaise} - ${data.paise}`,
+          updatedAt: new Date(),
+        })
+        .where(and(...predicates))
+        .returning({ balancePaise: savingAccounts.balancePaise });
+      if (!updated) {
+        const [current] = await tx
+          .select({ status: savingAccounts.status, balancePaise: savingAccounts.balancePaise })
+          .from(savingAccounts)
+          .where(eq(savingAccounts.id, account.id))
+          .limit(1);
+        if (!current) {
+          throw new Error(`Saving account not found: ${account.id}`);
+        }
+        if (current.status !== 'active') {
+          throw new AccountClosedError(account.accountNo);
+        }
+        // A concurrent withdrawal took the balance between the read and update.
+        throw new InsufficientBalanceError(account.accountNo, current.balancePaise, data.paise);
+      }
+
+      await appendAudit(
+        {
+          actorId: actor.id,
+          branchId: account.branchId,
+          action: `saving_transaction.${type}`,
+          entityType: 'saving_transaction',
+          entityId: transaction.id,
+          before: { balancePaise: account.balancePaise.toString() },
+          after: {
+            accountNo: account.accountNo,
+            type,
+            paise: data.paise.toString(),
+            balancePaise: updated.balancePaise.toString(),
+            voucherId,
+          },
+        },
+        tx,
+      );
+
+      return { transactionId: transaction.id, balancePaise: updated.balancePaise };
+    });
+  } catch (error) {
+    // A concurrent duplicate lost the partial unique race. Its voucher, row,
+    // balance change and audit rolled back together; return the winner's row.
+    if (
+      data.requestId &&
+      uniqueViolationConstraint(error) === 'saving_transactions_account_request_unique'
+    ) {
+      const replay = await replaySavingRequest(data.accountId, data.requestId);
+      if (replay) {
+        return replay;
+      }
+    }
+    throw error;
+  }
 }
 
 /** Deposit cash into a member savings account in one atomic posting. */
