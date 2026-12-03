@@ -34,6 +34,7 @@ import {
   auditLogs,
   branches,
   db,
+  loginAttempts,
   members,
   roles,
   savingAccounts,
@@ -50,6 +51,14 @@ import {
   hashPassword,
   verifyPassword,
 } from '../../src/lib/auth/password';
+import {
+  clearLoginFailures,
+  deleteOldLoginAttempts,
+  isLoginBlocked,
+  LOGIN_IP_MAX_FAILURES,
+  LOGIN_WINDOW_SECONDS,
+  recordLoginFailure,
+} from '../../src/lib/auth/rate-limit';
 import { requireUser } from '../../src/lib/auth/require-user';
 import {
   createSession,
@@ -280,6 +289,155 @@ describe('POST /api/auth/login', () => {
     expect(response.status).toBe(303);
     expect(new URL(response.headers.get('location')!, 'http://localhost').pathname).toBe('/login');
     expect(response.cookies.get(SESSION_COOKIE_NAME)).toBeUndefined();
+  });
+
+  it('returns 429 before Argon2 runs once a known email is locked', async () => {
+    await seed(db);
+    const verifySpy = vi.spyOn(passwordModule, 'verifyPassword');
+    try {
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const response = await login(
+          jsonLoginRequest({ email: DEMO_EMAIL, password: 'wrong-password' }),
+        );
+        expect(response.status).toBe(401);
+      }
+
+      const blocked = await login(
+        jsonLoginRequest({ email: DEMO_EMAIL, password: 'wrong-password' }),
+      );
+      expect(blocked.status).toBe(429);
+      expect(blocked.headers.get('retry-after')).toBe(String(LOGIN_WINDOW_SECONDS));
+      // The blocked attempt never reaches the expensive password check.
+      expect(verifySpy).toHaveBeenCalledTimes(5);
+    } finally {
+      verifySpy.mockRestore();
+    }
+  });
+
+  it('throttles an unknown email exactly like a known one', async () => {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const response = await login(
+        jsonLoginRequest({ email: 'nobody@example.test', password: 'wrong-password' }),
+      );
+      expect(response.status).toBe(401);
+    }
+
+    const blocked = await login(
+      jsonLoginRequest({ email: 'nobody@example.test', password: 'wrong-password' }),
+    );
+    expect(blocked.status).toBe(429);
+    expect(blocked.headers.get('retry-after')).toBe(String(LOGIN_WINDOW_SECONDS));
+    expect((await blocked.json()).error).toBe(
+      'Too many failed sign-in attempts. Try again later.',
+    );
+  });
+
+  it('redirects a locked form post to /login?error=locked', async () => {
+    await seed(db);
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      await login(formLoginRequest({ email: DEMO_EMAIL, password: 'wrong-password' }));
+    }
+
+    const response = await login(
+      formLoginRequest({ email: DEMO_EMAIL, password: 'wrong-password' }),
+    );
+    expect(response.status).toBe(303);
+    const location = new URL(response.headers.get('location')!, 'http://localhost');
+    expect(location.pathname).toBe('/login');
+    expect(location.searchParams.get('error')).toBe('locked');
+  });
+
+  it('clears the email failures after a successful sign-in', async () => {
+    await seed(db);
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const response = await login(
+        jsonLoginRequest({ email: DEMO_EMAIL, password: 'wrong-password' }),
+      );
+      expect(response.status).toBe(401);
+    }
+
+    const success = await login(
+      jsonLoginRequest({ email: DEMO_EMAIL, password: DEMO_PASSWORD }),
+    );
+    expect(success.status).toBe(303);
+    expect(success.cookies.get(SESSION_COOKIE_NAME)).toBeDefined();
+
+    const remaining = await db
+      .select()
+      .from(loginAttempts)
+      .where(eq(loginAttempts.email, DEMO_EMAIL));
+    expect(remaining).toHaveLength(0);
+  });
+});
+
+describe('login throttling', () => {
+  it('blocks a shared ip only at the ip threshold, not below it', async () => {
+    const ip = '203.0.113.9';
+    for (let attempt = 0; attempt < LOGIN_IP_MAX_FAILURES - 1; attempt += 1) {
+      await recordLoginFailure(`user-${attempt}@example.test`, ip);
+    }
+    expect(await isLoginBlocked('fresh@example.test', ip)).toBe(false);
+
+    await recordLoginFailure('user-last@example.test', ip);
+    expect(await isLoginBlocked('fresh@example.test', ip)).toBe(true);
+  });
+
+  it('deletes attempts older than 24 hours and keeps fresh ones', async () => {
+    const now = new Date();
+    await db.insert(loginAttempts).values([
+      {
+        email: 'old@example.test',
+        failedAt: new Date(now.getTime() - 25 * 60 * 60 * 1000),
+      },
+      { email: 'fresh@example.test', failedAt: now },
+    ]);
+
+    expect(await deleteOldLoginAttempts(now)).toBe(1);
+    const remaining = await db.select().from(loginAttempts);
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0]!.email).toBe('fresh@example.test');
+  });
+
+  it('writes exactly one audit row when a seeded user locks out', async () => {
+    await seed(db);
+    const [admin] = await db.select().from(users).where(eq(users.email, DEMO_EMAIL));
+    const [branch] = await db.select().from(branches).where(eq(branches.code, 'KA'));
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      await recordLoginFailure(DEMO_EMAIL);
+    }
+
+    const locked = await db
+      .select()
+      .from(auditLogs)
+      .where(eq(auditLogs.action, 'auth.login_locked'));
+    expect(locked).toHaveLength(1);
+    expect(locked[0]).toMatchObject({
+      action: 'auth.login_locked',
+      actorId: admin!.id,
+      entityType: 'user',
+      entityId: admin!.id,
+      branchId: branch!.id,
+    });
+  });
+
+  it('writes no audit row for an unknown email', async () => {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      await recordLoginFailure('ghost@example.test');
+    }
+
+    expect(await db.select().from(auditLogs)).toHaveLength(0);
+  });
+
+  it('clearLoginFailures removes only the email rows, not the ip rows', async () => {
+    const ip = '198.51.100.4';
+    await recordLoginFailure('someone-else@example.test', ip);
+    await recordLoginFailure(DEMO_EMAIL, ip);
+
+    await clearLoginFailures(DEMO_EMAIL);
+
+    const remaining = await db.select().from(loginAttempts);
+    expect(remaining.map((row) => row.email)).toEqual(['someone-else@example.test']);
   });
 });
 

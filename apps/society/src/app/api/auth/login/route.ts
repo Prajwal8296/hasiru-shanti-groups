@@ -5,6 +5,13 @@ import { db } from '../../../../db/client';
 import { users } from '../../../../db/schema';
 import { DUMMY_PASSWORD_HASH, verifyPassword } from '../../../../lib/auth/password';
 import {
+  clearLoginFailures,
+  clientIp,
+  isLoginBlocked,
+  LOGIN_WINDOW_SECONDS,
+  recordLoginFailure,
+} from '../../../../lib/auth/rate-limit';
+import {
   createSession,
   SESSION_COOKIE_NAME,
   SESSION_TTL_SECONDS,
@@ -45,16 +52,35 @@ export async function POST(request: Request): Promise<NextResponse> {
   }
 
   const email = parsed.data.email.trim().toLowerCase();
+  const ip = clientIp(request);
+  const isForm = (request.headers.get('content-type') ?? '').includes('form');
+
+  // Throttle before the user lookup and Argon2 so a locked account or shared
+  // IP pays almost nothing, and the response never reveals whether the email
+  // exists.
+  if (await isLoginBlocked(email, ip)) {
+    return isForm
+      ? redirectTo('/login?error=locked', request)
+      : NextResponse.json(
+          { error: 'Too many failed sign-in attempts. Try again later.' },
+          {
+            status: 429,
+            headers: { 'Retry-After': String(LOGIN_WINDOW_SECONDS) },
+          },
+        );
+  }
+
   const [user] = await db.select().from(users).where(eq(users.email, email)).limit(1);
   const storedHash = user?.isActive ? user.passwordHash : DUMMY_PASSWORD_HASH;
   const passwordMatches = await verifyPassword(storedHash, parsed.data.password);
   if (!user || !user.isActive || !passwordMatches) {
-    const isForm = (request.headers.get('content-type') ?? '').includes('form');
+    await recordLoginFailure(email, ip);
     return isForm
       ? redirectTo('/login?error=invalid', request)
       : NextResponse.json({ error: 'Invalid email or password' }, { status: 401 });
   }
 
+  await clearLoginFailures(email);
   const { token, expiresAt } = await createSession(user.id);
   await db
     .update(users)
