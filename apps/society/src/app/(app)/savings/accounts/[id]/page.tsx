@@ -69,7 +69,7 @@ export default async function SavingsAccountDetailPage({ params, searchParams }:
   const canReverse = hasPermission(user, PERMISSIONS.SAVINGS_REVERSE);
   // Captured as plain strings so the Server Actions stay serializable and can
   // refuse a transaction id that is not part of this account.
-  const transactionIds = transactions.map((row) => row.id);
+  const transactionIds = transactions.filter((row) => row.type !== 'reversal').map((row) => row.id);
   const detailPath = `/savings/accounts/${account.id}`;
   // One posting token per rendered form. A retry (double click or browser
   // resubmit) replays the first movement instead of posting the same cash again.

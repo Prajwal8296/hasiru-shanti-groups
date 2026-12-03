@@ -41,6 +41,7 @@ import {
   listTransactionReversals,
   listTransactions,
   openAccount,
+  ReversalOfReversalError,
   reverseSavingTransaction,
   schemeSchema,
   TransactionAlreadyReversedError,
@@ -1377,6 +1378,36 @@ describe('reverseSavingTransaction', () => {
       .from(savingAccounts)
       .where(eq(savingAccounts.id, account.id));
     expect(updated!.balancePaise).toBe(0n);
+  });
+
+  it('rejects reversing a correction row and leaves the balance and rows unchanged', async () => {
+    const actorId = await createTransactor();
+    const reverserId = await createReverser();
+    const account = await insertAccount(karnataka, 'KA-000001');
+    await verifyRules(karnataka);
+    await insertPostingAccounts(karnataka);
+
+    const deposited = await deposit({ accountId: account.id, paise: 100n }, actorId);
+    const originalId = deposited.transactionId;
+    const reversal = await reverseSavingTransaction(originalId, 'Mistake', reverserId);
+    const reversalId = reversal.transactionId;
+    const before = await moneyRowCounts();
+    const [afterReversal] = await db
+      .select()
+      .from(savingAccounts)
+      .where(eq(savingAccounts.id, account.id));
+    expect(afterReversal!.balancePaise).toBe(0n);
+
+    await expect(
+      reverseSavingTransaction(reversalId, 'Second correction', reverserId),
+    ).rejects.toBeInstanceOf(ReversalOfReversalError);
+
+    expect(await moneyRowCounts()).toEqual(before);
+    const [unchanged] = await db
+      .select()
+      .from(savingAccounts)
+      .where(eq(savingAccounts.id, account.id));
+    expect(unchanged!.balancePaise).toBe(0n);
   });
 
   it('rolls back the reversal voucher, row and balance when a later write fails', async () => {

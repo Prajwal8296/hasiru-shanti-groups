@@ -106,6 +106,14 @@ export class TransactionAlreadyReversedError extends Error {
   }
 }
 
+/** A correction row is terminal: reversing it would rewrite history again. */
+export class ReversalOfReversalError extends Error {
+  constructor(transactionId: string) {
+    super(`A correction row cannot be reversed: ${transactionId}`);
+    this.name = 'ReversalOfReversalError';
+  }
+}
+
 /** Code and rate rules shared by the schemes form and the service mutation. */
 export const schemeSchema = z.object({
   branchId: z.uuid(),
@@ -845,6 +853,9 @@ export async function reverseSavingTransaction(
       .limit(1);
     if (!original) {
       throw new Error(`Saving transaction not found: ${transactionId}`);
+    }
+    if (original.type === 'reversal') {
+      throw new ReversalOfReversalError(original.id);
     }
     const [account] = await tx
       .select()
