@@ -1,11 +1,13 @@
-import { and, asc, count, eq, ilike, inArray, or, type SQL } from 'drizzle-orm';
+import { and, asc, count, eq, gte, ilike, inArray, or, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   branches,
   db,
+  ledgerAccounts,
   members,
   savingAccounts,
   savingSchemes,
+  savingTransactions,
   society,
   users,
   type Db,
@@ -13,6 +15,7 @@ import {
 } from '../../db';
 import { appendAudit } from '../audit';
 import { formatMemberNo } from '../ids';
+import { postEntriesInTx } from '../ledger/service';
 import { getMember, type Member } from '../members/service';
 import {
   assertBranchAccess,
@@ -22,6 +25,7 @@ import {
   scopedBranches,
 } from '../rbac/guards';
 import { PERMISSIONS, type Permission } from '../rbac/permissions';
+import { assertRulesVerifiedInTx } from '../rules/gate';
 
 export type SavingScheme = typeof savingSchemes.$inferSelect;
 export type SavingAccount = typeof savingAccounts.$inferSelect;
@@ -44,6 +48,44 @@ export const openAccountSchema = z.object({
 
 export type OpenAccountInput = z.input<typeof openAccountSchema>;
 export type ListAccountsQuery = { memberId?: string; page: number };
+
+/** Shared validation for the deposit/withdrawal forms and service mutations. */
+export const savingTransactionSchema = z.object({
+  accountId: z.uuid(),
+  paise: z.bigint().refine((value) => value > 0n, 'Amount must be a positive integer in paise'),
+  memo: z.string().trim().max(500).optional(),
+});
+export type SavingTransactionInput = z.input<typeof savingTransactionSchema>;
+
+/** Exact ledger codes seeded per branch; later branches are ensured on first post. */
+const CASH_CODE = 'CASH';
+const SAVINGS_LIABILITY_CODE = 'SAVINGS_LIABILITY';
+const POSTING_ACCOUNTS = [
+  { code: CASH_CODE, name: 'Cash', type: 'asset' },
+  { code: SAVINGS_LIABILITY_CODE, name: 'Member savings liability', type: 'liability' },
+] as const;
+
+export class InsufficientBalanceError extends Error {
+  readonly balancePaise: bigint;
+  readonly requestedPaise: bigint;
+
+  constructor(accountNo: string, balancePaise: bigint, requestedPaise: bigint) {
+    super(
+      `Insufficient balance in ${accountNo}: ${balancePaise.toString()} paise available, ` +
+        `${requestedPaise.toString()} paise requested`,
+    );
+    this.name = 'InsufficientBalanceError';
+    this.balancePaise = balancePaise;
+    this.requestedPaise = requestedPaise;
+  }
+}
+
+export class AccountClosedError extends Error {
+  constructor(accountNo: string) {
+    super(`Savings account is closed: ${accountNo}`);
+    this.name = 'AccountClosedError';
+  }
+}
 
 export class DuplicateAccountNoError extends Error {
   constructor(accountNo: string) {
@@ -442,4 +484,199 @@ export async function listEligibleMembers(
     .limit(ELIGIBLE_MEMBERS_PER_PAGE)
     .offset((page - 1) * ELIGIBLE_MEMBERS_PER_PAGE);
   return { rows, total: Number(total) };
+}
+
+type MoneyMovement = 'deposit' | 'withdrawal';
+
+/**
+ * Resolve the two fixed posting accounts for a branch. Seed creates them for
+ * branches that existed at startup; a branch created later is ensured here,
+ * inside the posting transaction, so the unique (branch, code) index is the
+ * only backstop needed against a concurrent first post.
+ */
+async function ensurePostingAccounts(
+  tx: Db,
+  branchId: string,
+): Promise<{ cashId: string; liabilityId: string }> {
+  const ids = new Map<string, string>();
+  for (const spec of POSTING_ACCOUNTS) {
+    const where = and(eq(ledgerAccounts.branchId, branchId), eq(ledgerAccounts.code, spec.code));
+    let [account] = await tx
+      .select({ id: ledgerAccounts.id, isActive: ledgerAccounts.isActive })
+      .from(ledgerAccounts)
+      .where(where)
+      .limit(1);
+    if (!account) {
+      try {
+        [account] = await tx
+          .insert(ledgerAccounts)
+          .values({ branchId, ...spec })
+          .onConflictDoNothing()
+          .returning({ id: ledgerAccounts.id, isActive: ledgerAccounts.isActive });
+      } catch (error) {
+        if (!isUniqueViolation(error)) {
+          throw error;
+        }
+      }
+      if (!account) {
+        [account] = await tx
+          .select({ id: ledgerAccounts.id, isActive: ledgerAccounts.isActive })
+          .from(ledgerAccounts)
+          .where(where)
+          .limit(1);
+      }
+    }
+    if (!account) {
+      throw new Error(`Ledger account not found: ${spec.code}`);
+    }
+    if (!account.isActive) {
+      throw new Error(`Ledger account is inactive: ${spec.code}`);
+    }
+    ids.set(spec.code, account.id);
+  }
+  return { cashId: ids.get(CASH_CODE)!, liabilityId: ids.get(SAVINGS_LIABILITY_CODE)! };
+}
+
+/**
+ * Deposit and withdrawal share one atomic path: the gate, actor re-check,
+ * balance check, voucher, transaction row, balance update and audit all live in
+ * a single transaction. A refused movement therefore leaves zero rows behind.
+ */
+async function moveMoney(
+  input: SavingTransactionInput,
+  actorId: string,
+  type: MoneyMovement,
+): Promise<{ transactionId: string; balancePaise: bigint }> {
+  const data = savingTransactionSchema.parse(input);
+  // Refresh grants before opening the transaction. PGlite runs queries from
+  // the shared connection serially, so a cache refresh issued while the
+  // transaction holds its advisory lock would deadlock against itself.
+  const actor = await authorizeActor(actorId, PERMISSIONS.SAVINGS_TRANSACT);
+
+  return db.transaction(async (tx) => {
+    const [account] = await tx
+      .select()
+      .from(savingAccounts)
+      .where(eq(savingAccounts.id, data.accountId))
+      .limit(1);
+    if (!account) {
+      throw new Error(`Saving account not found: ${data.accountId}`);
+    }
+
+    // The branch-aware go-live gate runs before any write in the transaction.
+    await assertRulesVerifiedInTx(tx, account.branchId);
+    // Re-read the actor through tx and re-check the grant and branch scope
+    // inside the same transaction that performs every write.
+    const [currentActor] = await tx
+      .select()
+      .from(users)
+      .where(and(eq(users.id, actor.id), eq(users.isActive, true)))
+      .limit(1);
+    if (!currentActor || !hasPermission(currentActor, PERMISSIONS.SAVINGS_TRANSACT)) {
+      throw new ForbiddenError(`Missing permission: ${PERMISSIONS.SAVINGS_TRANSACT}`);
+    }
+    assertBranchAccess(currentActor, account.branchId);
+
+    if (account.status !== 'active') {
+      throw new AccountClosedError(account.accountNo);
+    }
+    if (type === 'withdrawal' && account.balancePaise < data.paise) {
+      throw new InsufficientBalanceError(account.accountNo, account.balancePaise, data.paise);
+    }
+
+    const label = type === 'deposit' ? 'Deposit' : 'Withdrawal';
+    const memo = data.memo
+      ? `${label} ${account.accountNo}: ${data.memo}`.slice(0, 500)
+      : `${label} ${account.accountNo}`.slice(0, 500);
+    const { cashId, liabilityId } = await ensurePostingAccounts(tx, account.branchId);
+    const { voucherId } = await postEntriesInTx(tx, {
+      branchId: account.branchId,
+      memo,
+      actorId: actor.id,
+      entries: [
+        {
+          accountId: type === 'deposit' ? cashId : liabilityId,
+          direction: 'debit',
+          paise: data.paise,
+        },
+        {
+          accountId: type === 'deposit' ? liabilityId : cashId,
+          direction: 'credit',
+          paise: data.paise,
+        },
+      ],
+    });
+
+    const [transaction] = await tx
+      .insert(savingTransactions)
+      .values({
+        branchId: account.branchId,
+        accountId: account.id,
+        voucherId,
+        type,
+        paise: data.paise,
+        actorId: actor.id,
+      })
+      .returning();
+    if (!transaction) {
+      throw new Error('Saving transaction insert did not return a row');
+    }
+
+    const [updated] = await tx
+      .update(savingAccounts)
+      .set({
+        balancePaise:
+          type === 'deposit'
+            ? sql`${savingAccounts.balancePaise} + ${data.paise}`
+            : sql`${savingAccounts.balancePaise} - ${data.paise}`,
+        updatedAt: new Date(),
+      })
+      .where(
+        type === 'withdrawal'
+          ? and(eq(savingAccounts.id, account.id), gte(savingAccounts.balancePaise, data.paise))
+          : eq(savingAccounts.id, account.id),
+      )
+      .returning({ balancePaise: savingAccounts.balancePaise });
+    if (!updated) {
+      // A concurrent withdrawal took the balance between the read and update.
+      throw new InsufficientBalanceError(account.accountNo, account.balancePaise, data.paise);
+    }
+
+    await appendAudit(
+      {
+        actorId: actor.id,
+        branchId: account.branchId,
+        action: `saving_transaction.${type}`,
+        entityType: 'saving_transaction',
+        entityId: transaction.id,
+        before: { balancePaise: account.balancePaise.toString() },
+        after: {
+          accountNo: account.accountNo,
+          type,
+          paise: data.paise.toString(),
+          balancePaise: updated.balancePaise.toString(),
+          voucherId,
+        },
+      },
+      tx,
+    );
+
+    return { transactionId: transaction.id, balancePaise: updated.balancePaise };
+  });
+}
+
+/** Deposit cash into a member savings account in one atomic posting. */
+export function deposit(
+  input: SavingTransactionInput,
+  actorId: string,
+): Promise<{ transactionId: string; balancePaise: bigint }> {
+  return moveMoney(input, actorId, 'deposit');
+}
+
+/** Withdraw cash from a member savings account in one atomic posting. */
+export function withdraw(
+  input: SavingTransactionInput,
+  actorId: string,
+): Promise<{ transactionId: string; balancePaise: bigint }> {
+  return moveMoney(input, actorId, 'withdrawal');
 }

@@ -5,28 +5,38 @@ import {
   auditLogs,
   branches,
   db,
+  ledgerAccounts,
+  ledgerEntries,
   members,
   permissions,
   rolePermissions,
   roles,
+  ruleConfigs,
   savingAccounts,
   savingSchemes,
+  savingTransactions,
   society,
   userBranches,
   users,
+  vouchers,
 } from '../../src/db';
 import { formatMemberNo } from '../../src/lib/ids';
 import { ForbiddenError, invalidatePermissionCache } from '../../src/lib/rbac/guards';
 import { PERMISSIONS } from '../../src/lib/rbac/permissions';
+import { RulesNotVerifiedError } from '../../src/lib/rules/gate';
 import {
+  AccountClosedError,
   createScheme,
+  deposit,
   DuplicateSchemeCodeError,
   getAccount,
+  InsufficientBalanceError,
   listAccounts,
   listEligibleMembers,
   listSchemes,
   openAccount,
   schemeSchema,
+  withdraw,
 } from '../../src/lib/savings/service';
 import { createTestDb } from '../helpers/db';
 
@@ -43,6 +53,7 @@ let maharashtra: string;
 
 const VIEW = PERMISSIONS.SAVINGS_VIEW;
 const OPEN = PERMISSIONS.SAVINGS_OPEN;
+const TRANSACT = PERMISSIONS.SAVINGS_TRANSACT;
 
 async function createRole(name: string, keys: readonly string[]): Promise<string> {
   const [role] = await db.insert(roles).values({ name }).returning();
@@ -106,6 +117,49 @@ async function insertMember(branchId: string, memberNo: string) {
     })
     .returning();
   return member!;
+}
+
+/** Direct inserts keep audit counts free for assertions about money movement. */
+async function verifyRules(branchId: string): Promise<void> {
+  await db.insert(ruleConfigs).values({ branchId, verifiedAt: new Date() });
+}
+
+async function insertPostingAccounts(branchId: string): Promise<void> {
+  await db.insert(ledgerAccounts).values([
+    { branchId, code: 'CASH', name: 'Cash', type: 'asset' },
+    { branchId, code: 'SAVINGS_LIABILITY', name: 'Member savings liability', type: 'liability' },
+  ]);
+}
+
+async function insertAccount(branchId: string, accountNo: string) {
+  const member = await insertMember(branchId, accountNo);
+  const scheme = await insertScheme(branchId, `${accountNo.slice(0, 2)}_REG`);
+  const [account] = await db
+    .insert(savingAccounts)
+    .values({
+      branchId,
+      memberId: member.id,
+      schemeId: scheme.id,
+      accountNo,
+      status: 'active',
+      balancePaise: 0n,
+      openedOn: '2026-01-01',
+    })
+    .returning();
+  return account!;
+}
+
+async function createTransactor(branchIds: string[] = [karnataka]): Promise<string> {
+  return createActor(await createRole('transactor', [VIEW, TRANSACT]), branchIds);
+}
+
+async function moneyRowCounts() {
+  return {
+    transactions: (await db.select().from(savingTransactions)).length,
+    vouchers: (await db.select().from(vouchers)).length,
+    entries: (await db.select().from(ledgerEntries)).length,
+    audit: (await db.select().from(auditLogs)).length,
+  };
 }
 
 beforeEach(async () => {
@@ -539,5 +593,277 @@ describe('listEligibleMembers', () => {
     const viewerRole = await createRole('viewer', [VIEW]);
     const viewerId = await createActor(viewerRole, [karnataka]);
     await expect(listEligibleMembers({ page: 1 }, viewerId)).rejects.toBeInstanceOf(ForbiddenError);
+  });
+});
+
+const ZERO_MONEY_ROWS = { transactions: 0, vouchers: 0, entries: 0, audit: 0 };
+
+describe('deposit', () => {
+  it('fails closed on a fresh database with no verified rules and writes nothing', async () => {
+    const actorId = await createTransactor();
+    const account = await insertAccount(karnataka, 'KA-000001');
+    await insertPostingAccounts(karnataka);
+
+    await expect(deposit({ accountId: account.id, paise: 500n }, actorId)).rejects.toBeInstanceOf(
+      RulesNotVerifiedError,
+    );
+    expect(await moneyRowCounts()).toEqual(ZERO_MONEY_ROWS);
+    const [unchanged] = await db
+      .select()
+      .from(savingAccounts)
+      .where(eq(savingAccounts.id, account.id));
+    expect(unchanged!.balancePaise).toBe(0n);
+  });
+
+  it('posts a deposit, raises the balance and appends the transaction audit row', async () => {
+    const actorId = await createTransactor();
+    const account = await insertAccount(karnataka, 'KA-000001');
+    await verifyRules(karnataka);
+    await insertPostingAccounts(karnataka);
+
+    const result = await deposit(
+      { accountId: account.id, paise: 25000n, memo: 'Cash deposit' },
+      actorId,
+    );
+
+    expect(result.balancePaise).toBe(25000n);
+    expect(result.transactionId).toEqual(expect.any(String));
+    const [transaction] = await db.select().from(savingTransactions);
+    expect(transaction).toMatchObject({
+      accountId: account.id,
+      branchId: karnataka,
+      type: 'deposit',
+      paise: 25000n,
+      actorId,
+    });
+    expect(transaction!.voucherId).toEqual(expect.any(String));
+    const [updated] = await db
+      .select()
+      .from(savingAccounts)
+      .where(eq(savingAccounts.id, account.id));
+    expect(updated!.balancePaise).toBe(25000n);
+
+    const logs = await db.select().from(auditLogs);
+    expect(logs).toHaveLength(2);
+    expect(logs.map((log) => log.action).sort()).toEqual([
+      'saving_transaction.deposit',
+      'voucher.post',
+    ]);
+    const log = logs.find((row) => row.action === 'saving_transaction.deposit')!;
+    expect(log).toMatchObject({
+      actorId,
+      branchId: karnataka,
+      entityType: 'saving_transaction',
+      entityId: transaction!.id,
+    });
+    expect(log.after).toMatchObject({
+      type: 'deposit',
+      paise: '25000',
+      balancePaise: '25000',
+    });
+  });
+
+  it('preserves odd paise exactly through a deposit and a withdrawal', async () => {
+    const actorId = await createTransactor();
+    const account = await insertAccount(karnataka, 'KA-000001');
+    await verifyRules(karnataka);
+    await insertPostingAccounts(karnataka);
+
+    const credited = await deposit({ accountId: account.id, paise: 12345n }, actorId);
+    const debited = await withdraw({ accountId: account.id, paise: 45n }, actorId);
+
+    expect(credited.balancePaise).toBe(12345n);
+    expect(debited.balancePaise).toBe(12300n);
+    const amounts = (await db.select().from(ledgerEntries))
+      .map((entry) => entry.paise)
+      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    expect(amounts).toEqual([45n, 45n, 12345n, 12345n]);
+  });
+
+  it('creates missing posting accounts inside the transaction for a newer branch', async () => {
+    const actorId = await createTransactor([maharashtra]);
+    const account = await insertAccount(maharashtra, 'MH-000001');
+    await verifyRules(maharashtra);
+    expect(await db.select().from(ledgerAccounts)).toHaveLength(0);
+
+    const result = await deposit({ accountId: account.id, paise: 777n }, actorId);
+
+    expect(result.balancePaise).toBe(777n);
+    const accounts = await db
+      .select()
+      .from(ledgerAccounts)
+      .where(eq(ledgerAccounts.branchId, maharashtra));
+    expect(accounts.map((row) => row.code).sort()).toEqual(['CASH', 'SAVINGS_LIABILITY']);
+    expect(accounts.find((row) => row.code === 'CASH')!.type).toBe('asset');
+    expect(accounts.find((row) => row.code === 'SAVINGS_LIABILITY')!.type).toBe('liability');
+    const entries = await db.select().from(ledgerEntries);
+    expect(entries).toHaveLength(2);
+    expect(entries[0]!.paise).toBe(777n);
+    expect(entries[1]!.paise).toBe(777n);
+  });
+
+  it('denies an actor without savings.transact and writes nothing', async () => {
+    const viewerId = await createActor(await createRole('savings-clerk', [VIEW, OPEN]), [karnataka]);
+    const account = await insertAccount(karnataka, 'KA-000001');
+    await verifyRules(karnataka);
+    await insertPostingAccounts(karnataka);
+
+    await expect(deposit({ accountId: account.id, paise: 100n }, viewerId)).rejects.toBeInstanceOf(
+      ForbiddenError,
+    );
+    await expect(withdraw({ accountId: account.id, paise: 100n }, viewerId)).rejects.toBeInstanceOf(
+      ForbiddenError,
+    );
+    expect(await moneyRowCounts()).toEqual(ZERO_MONEY_ROWS);
+  });
+
+  it('denies an actor scoped to another branch even when rules are verified', async () => {
+    const outsiderId = await createTransactor([maharashtra]);
+    const account = await insertAccount(karnataka, 'KA-000001');
+    await verifyRules(karnataka);
+    await insertPostingAccounts(karnataka);
+
+    await expect(deposit({ accountId: account.id, paise: 100n }, outsiderId)).rejects.toBeInstanceOf(
+      ForbiddenError,
+    );
+    await expect(
+      withdraw({ accountId: account.id, paise: 100n }, outsiderId),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+    expect(await moneyRowCounts()).toEqual(ZERO_MONEY_ROWS);
+  });
+
+  it('rejects non-positive amounts and writes nothing', async () => {
+    const actorId = await createTransactor();
+    const account = await insertAccount(karnataka, 'KA-000001');
+    await verifyRules(karnataka);
+    await insertPostingAccounts(karnataka);
+
+    await expect(deposit({ accountId: account.id, paise: 0n }, actorId)).rejects.toThrow(
+      /positive/i,
+    );
+    await expect(withdraw({ accountId: account.id, paise: -5n }, actorId)).rejects.toThrow(
+      /positive/i,
+    );
+    await expect(
+      deposit({ accountId: account.id, paise: 1 as unknown as bigint }, actorId),
+    ).rejects.toThrow();
+    expect(await moneyRowCounts()).toEqual(ZERO_MONEY_ROWS);
+  });
+
+  it('refuses to move money on a closed account', async () => {
+    const actorId = await createTransactor();
+    const account = await insertAccount(karnataka, 'KA-000001');
+    await db
+      .update(savingAccounts)
+      .set({ status: 'closed' })
+      .where(eq(savingAccounts.id, account.id));
+    await verifyRules(karnataka);
+    await insertPostingAccounts(karnataka);
+
+    await expect(deposit({ accountId: account.id, paise: 100n }, actorId)).rejects.toBeInstanceOf(
+      AccountClosedError,
+    );
+    await expect(withdraw({ accountId: account.id, paise: 100n }, actorId)).rejects.toBeInstanceOf(
+      AccountClosedError,
+    );
+    expect(await moneyRowCounts()).toEqual(ZERO_MONEY_ROWS);
+  });
+});
+
+describe('withdraw', () => {
+  it('refuses a withdrawal beyond the balance with zero rows and no balance change', async () => {
+    const actorId = await createTransactor();
+    const account = await insertAccount(karnataka, 'KA-000001');
+    await verifyRules(karnataka);
+    await insertPostingAccounts(karnataka);
+
+    await expect(withdraw({ accountId: account.id, paise: 1n }, actorId)).rejects.toBeInstanceOf(
+      InsufficientBalanceError,
+    );
+    expect(await moneyRowCounts()).toEqual(ZERO_MONEY_ROWS);
+
+    await deposit({ accountId: account.id, paise: 100n }, actorId);
+    const before = await moneyRowCounts();
+    await expect(withdraw({ accountId: account.id, paise: 101n }, actorId)).rejects.toBeInstanceOf(
+      InsufficientBalanceError,
+    );
+    expect(await moneyRowCounts()).toEqual(before);
+    const [after] = await db
+      .select()
+      .from(savingAccounts)
+      .where(eq(savingAccounts.id, account.id));
+    expect(after!.balancePaise).toBe(100n);
+  });
+
+  it('posts a withdrawal audit row and lowers the balance', async () => {
+    const actorId = await createTransactor();
+    const account = await insertAccount(karnataka, 'KA-000001');
+    await verifyRules(karnataka);
+    await insertPostingAccounts(karnataka);
+    await deposit({ accountId: account.id, paise: 500n }, actorId);
+
+    const result = await withdraw({ accountId: account.id, paise: 200n }, actorId);
+
+    expect(result.balancePaise).toBe(300n);
+    const transaction = (await db.select().from(savingTransactions)).find(
+      (row) => row.type === 'withdrawal',
+    )!;
+    expect(transaction).toMatchObject({
+      accountId: account.id,
+      branchId: karnataka,
+      paise: 200n,
+      actorId,
+    });
+    const log = (await db.select().from(auditLogs)).find(
+      (row) => row.action === 'saving_transaction.withdrawal',
+    )!;
+    expect(log).toMatchObject({
+      actorId,
+      branchId: karnataka,
+      entityType: 'saving_transaction',
+      entityId: transaction.id,
+    });
+    expect(log.after).toMatchObject({ type: 'withdrawal', paise: '200', balancePaise: '300' });
+  });
+
+  it('writes one balanced voucher per movement with the correct entry directions', async () => {
+    const actorId = await createTransactor();
+    const account = await insertAccount(karnataka, 'KA-000001');
+    await verifyRules(karnataka);
+    await insertPostingAccounts(karnataka);
+
+    await deposit({ accountId: account.id, paise: 900n }, actorId);
+    await withdraw({ accountId: account.id, paise: 400n }, actorId);
+
+    const codeById = new Map((await db.select().from(ledgerAccounts)).map((row) => [row.id, row.code]));
+    const transactions = await db.select().from(savingTransactions);
+    const allVouchers = await db.select().from(vouchers);
+    const allEntries = await db.select().from(ledgerEntries);
+    expect(allVouchers).toHaveLength(2);
+    expect(allEntries).toHaveLength(4);
+
+    const directionCode = (voucherId: string, direction: string) => {
+      const entry = allEntries.find(
+        (row) => row.voucherId === voucherId && row.direction === direction,
+      )!;
+      return codeById.get(entry.accountId);
+    };
+    for (const transaction of transactions) {
+      const entries = allEntries.filter((entry) => entry.voucherId === transaction.voucherId);
+      expect(entries).toHaveLength(2);
+      const debit = entries.find((entry) => entry.direction === 'debit')!;
+      const credit = entries.find((entry) => entry.direction === 'credit')!;
+      expect(debit.paise).toBe(credit.paise);
+      expect(debit.paise).toBe(transaction.paise);
+      expect(allVouchers.find((voucher) => voucher.id === transaction.voucherId)!.memo).toContain(
+        account.accountNo,
+      );
+    }
+    const credited = transactions.find((row) => row.type === 'deposit')!;
+    const debited = transactions.find((row) => row.type === 'withdrawal')!;
+    expect(directionCode(credited.voucherId, 'debit')).toBe('CASH');
+    expect(directionCode(credited.voucherId, 'credit')).toBe('SAVINGS_LIABILITY');
+    expect(directionCode(debited.voucherId, 'debit')).toBe('SAVINGS_LIABILITY');
+    expect(directionCode(debited.voucherId, 'credit')).toBe('CASH');
   });
 });
