@@ -6,19 +6,13 @@ import {
   db,
   groups,
   society,
-  users,
-  type User,
 } from '../../db';
 import { appendAudit } from '../audit';
+import { authorizeActor, scopedBranchIds } from '../rbac/authorize';
 import {
   assertBranchAccess,
-  ForbiddenError,
-  hasPermission,
   PERMISSIONS,
-  refreshAccess,
-  scopedBranches,
 } from '../rbac/guards';
-import type { Permission } from '../rbac/permissions';
 
 /** Shared validation for the branch form and service mutations. */
 export const branchSchema = z.object({
@@ -56,36 +50,6 @@ export class DuplicateBranchCodeError extends Error {
     super(`Branch code already exists: ${code}`);
     this.name = 'DuplicateBranchCodeError';
   }
-}
-
-/**
- * Reload the actor's grants from the database on every call: the actor id
- * comes from a caller, so a browser-supplied identity can never inherit a
- * cached privilege or bypass the permission matrix.
- */
-async function authorizeActor(actorId: string, permission: Permission): Promise<User> {
-  const [actor] = await db
-    .select()
-    .from(users)
-    .where(and(eq(users.id, actorId), eq(users.isActive, true)))
-    .limit(1);
-  if (!actor) {
-    throw new ForbiddenError('Unknown or inactive actor');
-  }
-  await refreshAccess(actor);
-  if (!hasPermission(actor, permission)) {
-    throw new ForbiddenError(`Missing permission: ${permission}`);
-  }
-  return actor;
-}
-
-/**
- * Branch ids the actor may read: `undefined` means unrestricted (admin),
- * while an empty array means the actor has no assignments and sees nothing.
- */
-function scopedBranchIds(actor: User): string[] | undefined {
-  const scope = scopedBranches(actor);
-  return scope.includes('*') ? undefined : scope;
 }
 
 export async function listBranches(actorId: string): Promise<Branch[]> {

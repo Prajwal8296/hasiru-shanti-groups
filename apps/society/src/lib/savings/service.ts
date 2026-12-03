@@ -10,12 +10,12 @@ import {
   savingSchemes,
   savingTransactions,
   society,
-  users,
   vouchers,
   type Db,
   type User,
 } from '../../db';
 import { appendAudit } from '../audit';
+import { isUniqueViolation } from '../db/errors';
 import { formatMemberNo } from '../ids';
 import {
   postEntriesInTx,
@@ -23,16 +23,12 @@ import {
   VoucherAlreadyReversedError,
 } from '../ledger/service';
 import { getMember, type Member } from '../members/service';
-import {
-  assertBranchAccess,
-  ForbiddenError,
-  hasPermission,
-  refreshAccess,
-  scopedBranches,
-} from '../rbac/guards';
+import { authorizeActor, scopedBranchIds } from '../rbac/authorize';
+import { assertBranchAccess, ForbiddenError } from '../rbac/guards';
 import { PERMISSIONS, type Permission } from '../rbac/permissions';
 import { assertTxAccess } from '../rbac/tx-access';
 import { assertRulesVerifiedInTx } from '../rules/gate';
+import { likePattern } from '../search';
 
 export type SavingScheme = typeof savingSchemes.$inferSelect;
 export type SavingAccount = typeof savingAccounts.$inferSelect;
@@ -133,41 +129,6 @@ export class DuplicateSchemeCodeError extends Error {
     super(`Saving scheme code already exists in this branch: ${code}`);
     this.name = 'DuplicateSchemeCodeError';
   }
-}
-
-/** Drizzle wraps driver errors; a unique violation lives on `code` or a cause. */
-function isUniqueViolation(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) {
-    return false;
-  }
-  const violation = error as { code?: unknown; cause?: unknown };
-  return (
-    violation.code === '23505' ||
-    (violation.cause !== undefined && isUniqueViolation(violation.cause))
-  );
-}
-
-/** Reload the actor and its grants on every call; never trust browser identity. */
-async function authorizeActor(actorId: string, permission: Permission): Promise<User> {
-  const [actor] = await db
-    .select()
-    .from(users)
-    .where(and(eq(users.id, actorId), eq(users.isActive, true)))
-    .limit(1);
-  if (!actor) {
-    throw new ForbiddenError('Unknown or inactive actor');
-  }
-  await refreshAccess(actor);
-  if (!hasPermission(actor, permission)) {
-    throw new ForbiddenError(`Missing permission: ${permission}`);
-  }
-  return actor;
-}
-
-/** `undefined` means unrestricted (admin); an empty array sees nothing. */
-function scopedBranchIds(actor: User): string[] | undefined {
-  const scope = scopedBranches(actor);
-  return scope.includes('*') ? undefined : scope;
 }
 
 /**
@@ -497,12 +458,6 @@ export async function assertSavingsBalancesReconciled(
       );
     }
   }
-}
-
-const LIKE_ESCAPE = /[\\%_]/g;
-
-function likePattern(search: string): string {
-  return `%${search.replace(LIKE_ESCAPE, '\\$&')}%`;
 }
 
 export type EligibleMember = { id: string; name: string; memberNo: string };

@@ -1,9 +1,10 @@
 import { and, count, desc, eq, gte, inArray, lte, type SQL } from 'drizzle-orm';
 import { db, getDb, type Db } from '../db/client';
-import { auditLogs, users, type User } from '../db/schema';
-import { ForbiddenError, hasPermission, refreshAccess, scopedBranches } from './rbac/guards';
-import { PERMISSIONS } from './rbac/permissions';
+import { auditLogs } from '../db/schema';
 import { decryptPii } from './pii';
+import { authorizeActor } from './rbac/authorize';
+import { scopedBranches } from './rbac/guards';
+import { PERMISSIONS } from './rbac/permissions';
 
 export { encryptPii, decryptPii } from './pii';
 
@@ -82,26 +83,6 @@ export async function decryptPiiWithAudit(
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
- * Reload the actor on every call: the id comes from a caller, so it must not
- * inherit a cached permission or a stale branch scope.
- */
-async function authorizeAuditReader(actorId: string): Promise<User> {
-  const [actor] = await db
-    .select()
-    .from(users)
-    .where(and(eq(users.id, actorId), eq(users.isActive, true)))
-    .limit(1);
-  if (!actor) {
-    throw new ForbiddenError('Unknown or inactive actor');
-  }
-  await refreshAccess(actor);
-  if (!hasPermission(actor, PERMISSIONS.AUDIT_VIEW)) {
-    throw new ForbiddenError(`Missing permission: ${PERMISSIONS.AUDIT_VIEW}`);
-  }
-  return actor;
-}
-
-/**
  * Read-only, branch-scoped view of the append-only trail. Filters are
  * combined with AND; `total` is the full filtered count, not the page size.
  */
@@ -109,7 +90,7 @@ export async function listAudit(
   query: ListAuditQuery,
   actorId: string,
 ): Promise<{ rows: AuditLog[]; total: number }> {
-  const actor = await authorizeAuditReader(actorId);
+  const actor = await authorizeActor(actorId, PERMISSIONS.AUDIT_VIEW);
   const scope = scopedBranches(actor);
   const filters: SQL[] = [];
   if (!scope.includes('*')) {

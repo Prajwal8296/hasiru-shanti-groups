@@ -16,11 +16,11 @@ import {
   assertBranchAccess,
   cachedRoleName,
   ForbiddenError,
-  hasPermission,
   invalidatePermissionCache,
   refreshAccess,
   scopedBranches,
 } from '../rbac/guards';
+import { authorizeActor, scopedBranchIds } from '../rbac/authorize';
 import { ALL_PERMISSIONS, PERMISSIONS, type Permission } from '../rbac/permissions';
 
 export type { User } from '../../db/schema';
@@ -57,33 +57,6 @@ export const setRolePermissionsSchema = z
   });
 
 export type CreateUserInput = z.infer<typeof createUserSchema>;
-
-/**
- * Reload the actor from the database on every call: the actor id is supplied
- * by a caller, so a browser-supplied identity can never inherit a cached
- * privilege or a stale branch scope.
- */
-async function authorizeActor(actorId: string): Promise<User> {
-  const [actor] = await db
-    .select()
-    .from(users)
-    .where(eq(users.id, actorId))
-    .limit(1);
-  if (!actor || !actor.isActive) {
-    throw new ForbiddenError('Unknown or inactive actor');
-  }
-  await refreshAccess(actor);
-  if (!hasPermission(actor, PERMISSIONS.USER_MANAGE)) {
-    throw new ForbiddenError(`Missing permission: ${PERMISSIONS.USER_MANAGE}`);
-  }
-  return actor;
-}
-
-/** `undefined` means unrestricted (admin); an empty array means no access. */
-function scopedBranchIds(actor: User): string[] | undefined {
-  const scope = scopedBranches(actor);
-  return scope.includes('*') ? undefined : scope;
-}
 
 function inScope(actor: User, branchId: string): boolean {
   const scope = scopedBranches(actor);
@@ -247,7 +220,7 @@ async function loadTarget(userId: string, actor: User): Promise<{ user: User; br
 }
 
 export async function listUsers(actorId: string): Promise<UserSummary[]> {
-  const actor = await authorizeActor(actorId);
+  const actor = await authorizeActor(actorId, PERMISSIONS.USER_MANAGE);
   const scope = scopedBranchIds(actor);
   if (scope?.length === 0) {
     return [];
@@ -299,7 +272,7 @@ export async function listUsers(actorId: string): Promise<UserSummary[]> {
 }
 
 export async function createUser(input: CreateUserInput, actorId: string): Promise<User> {
-  const actor = await authorizeActor(actorId);
+  const actor = await authorizeActor(actorId, PERMISSIONS.USER_MANAGE);
   const data = createUserSchema.parse(input);
   if ((await roleName(db, data.roleId)) === 'admin' && cachedRoleName(actor) !== 'admin') {
     throw new ForbiddenError('Only an admin may create an admin account');
@@ -349,7 +322,7 @@ export async function createUser(input: CreateUserInput, actorId: string): Promi
 }
 
 export async function assignRole(userId: string, roleId: string, actorId: string): Promise<void> {
-  const actor = await authorizeActor(actorId);
+  const actor = await authorizeActor(actorId, PERMISSIONS.USER_MANAGE);
   if (userId === actor.id) {
     // Self-service role changes would let any user.manage holder promote
     // themselves to admin. Another administrator must do it.
@@ -395,7 +368,7 @@ export async function setUserBranches(
   branchIds: string[],
   actorId: string,
 ): Promise<void> {
-  const actor = await authorizeActor(actorId);
+  const actor = await authorizeActor(actorId, PERMISSIONS.USER_MANAGE);
   if (userId === actor.id) {
     throw new ForbiddenError('You cannot change your own branch assignments');
   }
@@ -436,7 +409,7 @@ export async function setRolePermissions(
   permissionKeys: string[],
   actorId: string,
 ): Promise<void> {
-  const actor = await authorizeActor(actorId);
+  const actor = await authorizeActor(actorId, PERMISSIONS.USER_MANAGE);
   const keys = [...new Set(setRolePermissionsSchema.parse(permissionKeys))] as Permission[];
   const [targetRole] = await db
     .select({ name: roles.name })
@@ -513,7 +486,7 @@ export async function setRolePermissions(
 
 /** Roles available for assignment, with their current grants for the matrix. */
 export async function listRoleMatrix(actorId: string): Promise<RoleMatrixRow[]> {
-  const actor = await authorizeActor(actorId);
+  const actor = await authorizeActor(actorId, PERMISSIONS.USER_MANAGE);
   const rows = await db.select().from(roles).orderBy(asc(roles.name));
   const grants = await db
     .select({ roleId: rolePermissions.roleId, key: permissions.key })
@@ -537,14 +510,14 @@ export async function listRoleMatrix(actorId: string): Promise<RoleMatrixRow[]> 
 }
 
 export async function listRoleOptions(actorId: string): Promise<RoleOption[]> {
-  await authorizeActor(actorId);
+  await authorizeActor(actorId, PERMISSIONS.USER_MANAGE);
   const rows = await db.select().from(roles).orderBy(asc(roles.name));
   return rows.map(({ id, name, description }) => ({ id, name, description }));
 }
 
 /** Only branches inside the actor's scope; admins see every branch. */
 export async function listManageableBranches(actorId: string): Promise<ManageableBranch[]> {
-  const actor = await authorizeActor(actorId);
+  const actor = await authorizeActor(actorId, PERMISSIONS.USER_MANAGE);
   const scope = scopedBranchIds(actor);
   const rows = await db
     .select({ id: branches.id, code: branches.code, name: branches.name })

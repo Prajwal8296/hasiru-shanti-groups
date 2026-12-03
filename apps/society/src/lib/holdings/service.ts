@@ -7,18 +7,12 @@ import {
   shareCertificates,
   shareHoldings,
   shareTransfers,
-  users,
-  type User,
 } from '../../db';
 import { appendAudit } from '../audit';
+import { isUniqueViolation } from '../db/errors';
 import { getMember } from '../members/service';
-import {
-  assertBranchAccess,
-  ForbiddenError,
-  hasPermission,
-  refreshAccess,
-  scopedBranches,
-} from '../rbac/guards';
+import { authorizeActor, scopedBranchIds } from '../rbac/authorize';
+import { assertBranchAccess } from '../rbac/guards';
 import { PERMISSIONS, type Permission } from '../rbac/permissions';
 
 /**
@@ -93,42 +87,6 @@ export class DuplicateCertificateNoError extends Error {
     super(`Certificate number already exists: ${certificateNo}`);
     this.name = 'DuplicateCertificateNoError';
   }
-}
-
-/** A lost check-then-insert race still deserves the same friendly error. */
-function isUniqueViolation(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) {
-    return false;
-  }
-  const code = (error as { code?: unknown }).code;
-  const cause = (error as { cause?: unknown }).cause;
-  return code === '23505' || (cause !== undefined && isUniqueViolation(cause));
-}
-
-/**
- * Never trust a caller-supplied identity: reload the actor, its permission
- * matrix and its branch assignments from the database on every call.
- */
-async function authorizeActor(actorId: string, permission: Permission): Promise<User> {
-  const [actor] = await db
-    .select()
-    .from(users)
-    .where(eq(users.id, actorId))
-    .limit(1);
-  if (!actor || !actor.isActive) {
-    throw new ForbiddenError('Unknown or inactive actor');
-  }
-  await refreshAccess(actor);
-  if (!hasPermission(actor, permission)) {
-    throw new ForbiddenError(`Missing permission: ${permission}`);
-  }
-  return actor;
-}
-
-/** `undefined` means unrestricted (admin); an empty array sees nothing. */
-function scopedBranchIds(actor: User): string[] | undefined {
-  const scope = scopedBranches(actor);
-  return scope.includes('*') ? undefined : scope;
 }
 
 function paiseString(value: bigint | null): string | null {

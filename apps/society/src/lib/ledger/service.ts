@@ -4,20 +4,14 @@ import {
   db,
   ledgerAccounts,
   ledgerEntries,
-  users,
   vouchers,
   type Db,
-  type User,
 } from '../../db';
 import { appendAudit } from '../audit';
+import { isUniqueViolation, uniqueViolationConstraint } from '../db/errors';
 import { addPaise } from '../money';
-import {
-  assertBranchAccess,
-  ForbiddenError,
-  hasPermission,
-  refreshAccess,
-  scopedBranches,
-} from '../rbac/guards';
+import { authorizeActor, scopedBranchIds } from '../rbac/authorize';
+import { assertBranchAccess } from '../rbac/guards';
 import { PERMISSIONS, type Permission } from '../rbac/permissions';
 import { assertRulesVerifiedInTx } from '../rules/gate';
 import {
@@ -93,51 +87,6 @@ export class VoucherAlreadyReversedError extends Error {
     super(`Voucher has already been reversed: ${voucherId}`);
     this.name = 'VoucherAlreadyReversedError';
   }
-}
-
-/** Drizzle wraps driver errors; a unique violation lives on `code` or a cause. */
-function isUniqueViolation(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) {
-    return false;
-  }
-  const code = (error as { code?: unknown }).code;
-  const cause = (error as { cause?: unknown }).cause;
-  return code === '23505' || (cause !== undefined && isUniqueViolation(cause));
-}
-
-/** Identify which unique index a driver error violated, if it reports one. */
-function uniqueViolationConstraint(error: unknown): string | undefined {
-  if (typeof error !== 'object' || error === null) {
-    return undefined;
-  }
-  const violation = error as { constraint?: unknown; cause?: unknown };
-  if (typeof violation.constraint === 'string') {
-    return violation.constraint;
-  }
-  return uniqueViolationConstraint(violation.cause);
-}
-
-/** Reload the actor and its grants on every call; never trust browser identity. */
-async function authorizeActor(actorId: string, permission: Permission): Promise<User> {
-  const [actor] = await db
-    .select()
-    .from(users)
-    .where(and(eq(users.id, actorId), eq(users.isActive, true)))
-    .limit(1);
-  if (!actor) {
-    throw new ForbiddenError('Unknown or inactive actor');
-  }
-  await refreshAccess(actor);
-  if (!hasPermission(actor, permission)) {
-    throw new ForbiddenError(`Missing permission: ${permission}`);
-  }
-  return actor;
-}
-
-/** `undefined` means unrestricted (admin); an empty array sees nothing. */
-function scopedBranchIds(actor: User): string[] | undefined {
-  const scope = scopedBranches(actor);
-  return scope.includes('*') ? undefined : scope;
 }
 
 function generateVoucherNo(): string {

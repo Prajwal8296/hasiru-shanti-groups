@@ -4,18 +4,12 @@ import {
   db,
   ruleConfigs,
   ruleVerifications,
-  users,
   type Db,
-  type User,
 } from '../../db';
 import { appendAudit } from '../audit';
-import {
-  assertBranchAccess,
-  ForbiddenError,
-  hasPermission,
-  refreshAccess,
-} from '../rbac/guards';
-import { PERMISSIONS, type Permission } from '../rbac/permissions';
+import { authorizeActor } from '../rbac/authorize';
+import { assertBranchAccess } from '../rbac/guards';
+import { PERMISSIONS } from '../rbac/permissions';
 import { rulesSchema, type RuleConfig, type SaveRulesInput } from './schema';
 
 export { rulesSchema, type RuleConfig, type RulesInput, type SaveRulesInput } from './schema';
@@ -33,23 +27,6 @@ export class RulesNotFoundError extends Error {
     super(message);
     this.name = 'RulesNotFoundError';
   }
-}
-
-/** Re-read the actor and its grants on every call; never trust a browser id. */
-async function authorizeActor(actorId: string, permission: Permission): Promise<User> {
-  const [actor] = await db
-    .select()
-    .from(users)
-    .where(and(eq(users.id, actorId), eq(users.isActive, true)))
-    .limit(1);
-  if (!actor) {
-    throw new ForbiddenError('Unknown or inactive actor');
-  }
-  await refreshAccess(actor);
-  if (!hasPermission(actor, permission)) {
-    throw new ForbiddenError(`Missing permission: ${permission}`);
-  }
-  return actor;
 }
 
 /**

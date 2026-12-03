@@ -4,20 +4,15 @@ import {
   db,
   groups,
   members,
-  users,
   type Db,
   type User,
 } from '../../db';
 import { appendAudit } from '../audit';
 import { formatMemberNo } from '../ids';
-import {
-  assertBranchAccess,
-  ForbiddenError,
-  hasPermission,
-  refreshAccess,
-  scopedBranches,
-} from '../rbac/guards';
+import { authorizeActor, scopedBranchIds } from '../rbac/authorize';
+import { assertBranchAccess, ForbiddenError } from '../rbac/guards';
 import { PERMISSIONS, type Permission } from '../rbac/permissions';
+import { likePattern } from '../search';
 import {
   createMemberSchema,
   updateMemberSchema,
@@ -41,33 +36,6 @@ export class DuplicateMemberNoError extends Error {
     super(`Member number already exists: ${memberNo}`);
     this.name = 'DuplicateMemberNoError';
   }
-}
-
-/**
- * Reload the actor from the database on every call. The actor id comes from a
- * caller, so a browser-supplied identity cannot inherit a cached privilege or
- * a stale branch scope.
- */
-async function authorizeActor(actorId: string, permission: Permission): Promise<User> {
-  const [actor] = await db
-    .select()
-    .from(users)
-    .where(and(eq(users.id, actorId), eq(users.isActive, true)))
-    .limit(1);
-  if (!actor) {
-    throw new ForbiddenError('Unknown or inactive actor');
-  }
-  await refreshAccess(actor);
-  if (!hasPermission(actor, permission)) {
-    throw new ForbiddenError(`Missing permission: ${permission}`);
-  }
-  return actor;
-}
-
-/** `undefined` means unrestricted (admin); an empty array sees nothing. */
-function scopedBranchIds(actor: User): string[] | undefined {
-  const scope = scopedBranches(actor);
-  return scope.includes('*') ? undefined : scope;
 }
 
 async function assertBranchExists(
@@ -144,12 +112,6 @@ function auditSnapshot(member: Member) {
     hasAadhaarOrGst: Boolean(member.aadhaarOrGst),
     hasPan: Boolean(member.pan),
   };
-}
-
-const LIKE_ESCAPE = /[\\%_]/g;
-
-function likePattern(search: string): string {
-  return `%${search.replace(LIKE_ESCAPE, '\\$&')}%`;
 }
 
 export type ListMembersQuery = {
