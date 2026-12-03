@@ -24,7 +24,9 @@ import {
   DuplicateVoucherNoError,
   listLedgerAccounts,
   postEntries,
+  postEntriesInTx,
   reverseVoucher,
+  reverseVoucherInTx,
   UnbalancedVoucherError,
   UnknownAccountError,
   VoucherAlreadyReversedError,
@@ -594,6 +596,90 @@ describe('reversals', () => {
     await expect(reverseVoucher(voucherId, 'Corrected by colleague', otherPosterId)).resolves.toEqual({
       voucherId: expect.any(String),
     });
+  });
+});
+
+describe('transaction-scoped posting seams', () => {
+  async function postingSetup() {
+    const cash = await insertAccount(karnataka, 'CASH');
+    const capital = await insertAccount(karnataka, 'CAPITAL', 'Share capital', 'equity');
+    const inputFor = (memo: string) => ({
+      branchId: karnataka,
+      memo,
+      actorId: posterId,
+      entries: [
+        { accountId: cash.id, direction: 'debit' as const, paise: 5000n },
+        { accountId: capital.id, direction: 'credit' as const, paise: 5000n },
+      ],
+    });
+    return { inputFor };
+  }
+
+  it('commits two seam postings inside one caller-owned transaction', async () => {
+    const { inputFor } = await postingSetup();
+
+    const results = await db.transaction(async (tx) => [
+      await postEntriesInTx(tx, inputFor('First seam posting')),
+      await postEntriesInTx(tx, inputFor('Second seam posting')),
+    ]);
+
+    const ids = results.map((result) => result.voucherId);
+    expect(ids).toHaveLength(2);
+    expect(new Set(ids).size).toBe(2);
+    expect((await db.select().from(vouchers)).map((voucher) => voucher.id).sort()).toEqual(
+      [...ids].sort(),
+    );
+    expect(await db.select().from(ledgerEntries)).toHaveLength(4);
+    const logs = await db.select().from(auditLogs);
+    expect(logs).toHaveLength(2);
+    expect(logs.every((log) => log.action === 'voucher.post')).toBe(true);
+  });
+
+  it('rolls back both seam postings and their audit rows on outer failure', async () => {
+    const { inputFor } = await postingSetup();
+
+    await expect(
+      db.transaction(async (tx) => {
+        await postEntriesInTx(tx, inputFor('Rolled back one'));
+        await postEntriesInTx(tx, inputFor('Rolled back two'));
+        throw new Error('outer failure');
+      }),
+    ).rejects.toThrow('outer failure');
+
+    expect(await db.select().from(vouchers)).toEqual([]);
+    expect(await db.select().from(ledgerEntries)).toEqual([]);
+    expect(await db.select().from(auditLogs)).toEqual([]);
+  });
+
+  it('rejects unbalanced seam input without writing any row', async () => {
+    const { inputFor } = await postingSetup();
+    const input = inputFor('Unbalanced seam posting');
+    input.entries[1]!.paise = 4999n;
+
+    await expect(
+      db.transaction(async (tx) => postEntriesInTx(tx, input)),
+    ).rejects.toBeInstanceOf(UnbalancedVoucherError);
+    expect(await db.select().from(vouchers)).toEqual([]);
+    expect(await db.select().from(ledgerEntries)).toEqual([]);
+    expect(await db.select().from(auditLogs)).toEqual([]);
+  });
+
+  it('rolls back a seam reversal when the caller transaction fails', async () => {
+    const { inputFor } = await postingSetup();
+    const { voucherId } = await postEntries(inputFor('Originally posted'), posterId);
+
+    await expect(
+      db.transaction(async (tx) => {
+        await reverseVoucherInTx(tx, voucherId, 'Seen in error', posterId);
+        throw new Error('outer failure after reversal');
+      }),
+    ).rejects.toThrow('outer failure after reversal');
+
+    expect(await db.select().from(vouchers)).toHaveLength(1);
+    expect(await db.select().from(ledgerEntries)).toHaveLength(2);
+    const logs = await db.select().from(auditLogs);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatchObject({ action: 'voucher.post', entityId: voucherId });
   });
 });
 
