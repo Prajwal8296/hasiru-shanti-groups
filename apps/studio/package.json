@@ -9,7 +9,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "sanity": "^4.0.0",
+    "sanity": "^6.25.0",
     "styled-components": "^6.7.0"
   },
   "devDependencies": {
