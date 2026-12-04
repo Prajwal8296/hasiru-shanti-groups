@@ -12,7 +12,7 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
-    "@astrojs/node": "^9.5.0",
+    "@astrojs/node": "^11.1.14",
     "@astrojs/sitemap": "^3.7.0",
     "@hasiru/ui": "workspace:*",
     "astro": "^5.16.0",
