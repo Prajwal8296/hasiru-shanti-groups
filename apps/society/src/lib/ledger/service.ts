@@ -8,11 +8,13 @@ import {
   type Db,
 } from '../../db';
 import { appendAudit } from '../audit';
+import { todayInIndia } from '../dates';
 import { isUniqueViolation, uniqueViolationConstraint } from '../db/errors';
 import { addPaise } from '../money';
 import { authorizeActor, scopedBranchIds } from '../rbac/authorize';
 import { assertBranchAccess } from '../rbac/guards';
 import { PERMISSIONS, type Permission } from '../rbac/permissions';
+import { assertTxAccess } from '../rbac/tx-access';
 import { assertRulesVerifiedInTx } from '../rules/gate';
 import {
   ledgerAccountSchema,
@@ -89,9 +91,14 @@ export class VoucherAlreadyReversedError extends Error {
   }
 }
 
-function generateVoucherNo(): string {
-  const day = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+/** Voucher numbers carry the IST calendar day, matching every displayed date. */
+export function voucherNoFor(date: Date): string {
+  const day = todayInIndia(date).replace(/-/g, '');
   return `V-${day}-${randomUUID().replace(/-/g, '').slice(0, 10).toUpperCase()}`;
+}
+
+function generateVoucherNo(): string {
+  return voucherNoFor(new Date());
 }
 
 function paiseString(value: bigint): string {
@@ -334,6 +341,9 @@ export async function postEntries(
   assertBranchAccess(actor, data.branchId);
 
   return db.transaction(async (tx) => {
+    // A grant or branch assignment revoked after the pre-transaction refresh
+    // must stop this posting: re-read them through the transaction first.
+    await assertTxAccess(tx, actor.id, PERMISSIONS.LEDGER_POST, data.branchId);
     // No writes happen before the branch-aware go-live gate passes.
     await assertRulesVerifiedInTx(tx, data.branchId);
     return postEntriesInTx(tx, { ...data, actorId: actor.id });
@@ -457,6 +467,9 @@ export async function reverseVoucher(
   assertBranchAccess(actor, original.branchId);
 
   return db.transaction(async (tx) => {
+    // Re-read the grant through the transaction: a revocation between the
+    // refresh above and this write must still stop the reversal.
+    await assertTxAccess(tx, actor.id, PERMISSIONS.LEDGER_REVERSE, original.branchId);
     // A reversal changes balances too: it must pass the same live gate as a
     // posting, inside the transaction and before any write.
     await assertRulesVerifiedInTx(tx, original.branchId);
