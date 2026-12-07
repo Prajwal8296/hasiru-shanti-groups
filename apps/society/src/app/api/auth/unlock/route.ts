@@ -23,8 +23,13 @@ async function readBody(request: Request): Promise<unknown> {
   return null;
 }
 
-function redirectTo(path: string, request: Request): NextResponse {
-  return NextResponse.redirect(new URL(path, request.url), { status: 303 });
+/**
+ * Relative Location header so the browser keeps the origin it actually used;
+ * an absolute URL built from request.url can point at a different host and
+ * drop the host-scoped session cookie.
+ */
+function redirectTo(path: string): NextResponse {
+  return new NextResponse(null, { status: 303, headers: { location: path } });
 }
 
 /**
@@ -43,14 +48,14 @@ export async function POST(request: Request): Promise<NextResponse> {
   const result = token ? await unlockSession(token, parsed.data.password) : 'unavailable';
 
   if (result === 'unlocked') {
-    return redirectTo('/', request);
+    return redirectTo('/');
   }
   if (result === 'invalid-password') {
     return isForm
-      ? redirectTo('/lockscreen?error=invalid', request)
+      ? redirectTo('/lockscreen?error=invalid')
       : NextResponse.json({ error: 'Invalid password' }, { status: 401 });
   }
   return isForm
-    ? redirectTo('/login', request)
+    ? redirectTo('/login')
     : NextResponse.json({ error: 'No locked session' }, { status: 401 });
 }

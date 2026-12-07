@@ -16,7 +16,7 @@ export async function POST(request: Request): Promise<NextResponse> {
     }
   }
 
-  const response = NextResponse.redirect(new URL('/login', request.url), { status: 303 });
+  const response = new NextResponse(null, { status: 303, headers: { location: '/login' } });
   response.cookies.set(SESSION_COOKIE_NAME, '', {
     httpOnly: true,
     secure: process.env.NODE_ENV === 'production',

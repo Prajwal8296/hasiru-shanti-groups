@@ -40,8 +40,13 @@ async function readBody(request: Request): Promise<unknown> {
   return null;
 }
 
-function redirectTo(path: string, request: Request): NextResponse {
-  return NextResponse.redirect(new URL(path, request.url), { status: 303 });
+/**
+ * Relative Location header: the browser resolves it against the request's own
+ * origin, so a session cookie set for the host the user actually reached is
+ * never lost to a redirect at a different one.
+ */
+function redirectTo(path: string): NextResponse {
+  return new NextResponse(null, { status: 303, headers: { location: path } });
 }
 
 /** Email/password sign-in for both JSON clients and the native login form. */
@@ -60,7 +65,7 @@ export async function POST(request: Request): Promise<NextResponse> {
   // exists.
   if (await isLoginBlocked(email, ip)) {
     return isForm
-      ? redirectTo('/login?error=locked', request)
+      ? redirectTo('/login?error=locked')
       : NextResponse.json(
           { error: 'Too many failed sign-in attempts. Try again later.' },
           {
@@ -76,7 +81,7 @@ export async function POST(request: Request): Promise<NextResponse> {
   if (!user || !user.isActive || !passwordMatches) {
     await recordLoginFailure(email, ip);
     return isForm
-      ? redirectTo('/login?error=invalid', request)
+      ? redirectTo('/login?error=invalid')
       : NextResponse.json({ error: 'Invalid email or password' }, { status: 401 });
   }
 
@@ -87,7 +92,7 @@ export async function POST(request: Request): Promise<NextResponse> {
     .set({ lastLoginAt: new Date(), updatedAt: new Date() })
     .where(eq(users.id, user.id));
 
-  const response = redirectTo('/', request);
+  const response = redirectTo('/');
   response.cookies.set(SESSION_COOKIE_NAME, token, {
     httpOnly: true,
     secure: process.env.NODE_ENV === 'production',

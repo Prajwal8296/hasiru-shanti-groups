@@ -58,6 +58,7 @@ import {
   deleteOldLoginAttempts,
   isLoginBlocked,
   LOGIN_EMAIL_MAX_FAILURES,
+  resetLoginAttemptPruneSchedule,
   LOGIN_IP_MAX_FAILURES,
   LOGIN_WINDOW_SECONDS,
   recordLoginFailure,
@@ -68,6 +69,7 @@ import {
   destroySession,
   getSession,
   hashSessionToken,
+  resetSessionPruneSchedule,
   lockSession,
   SESSION_COOKIE_NAME,
   SESSION_TTL_SECONDS,
@@ -129,6 +131,8 @@ beforeEach(async () => {
   const test = await createTestDb();
   closeDb = test.close;
   cookieStore.clear();
+  resetLoginAttemptPruneSchedule();
+  resetSessionPruneSchedule();
 });
 
 afterEach(async () => {
@@ -221,6 +225,22 @@ describe('database-backed sessions', () => {
     ).toHaveLength(0);
     expect((await getSession(token))?.userId).toBe(user.id);
   });
+  it('prunes expired sessions at most once per interval on the sign-in path', async () => {
+    const user = await insertUser({ email: 'interval@example.test' });
+    const expired = () => ({
+      token: hashSessionToken(randomUUID()),
+      userId: user.id,
+      expiresAt: new Date(Date.now() - 1000),
+    });
+    await db.insert(sessions).values(expired());
+    await createSession(user.id);
+    expect(await db.select().from(sessions)).toHaveLength(1); // expired pruned, new kept
+
+    await db.insert(sessions).values(expired());
+    await createSession(user.id);
+    // Not due again yet: the second expired row survives.
+    expect(await db.select().from(sessions)).toHaveLength(3);
+  });
 });
 
 describe('clientIp', () => {
@@ -299,6 +319,15 @@ describe('POST /api/auth/login', () => {
 
     const [admin] = await db.select().from(users).where(eq(users.email, DEMO_EMAIL));
     expect(admin!.lastLoginAt).not.toBeNull();
+  });
+
+  it('redirects with a host-agnostic relative location', async () => {
+    await seed(db);
+    const response = await login(jsonLoginRequest({ email: DEMO_EMAIL, password: DEMO_PASSWORD }));
+    // An absolute location built from request.url pins the browser to the
+    // origin Next thinks it runs on (localhost in dev), which drops the
+    // host-scoped session cookie whenever the app is reached by another host.
+    expect(response.headers.get('location')).toBe('/');
   });
 
   it('rejects a wrong password without creating a session', async () => {
@@ -443,6 +472,21 @@ describe('login throttling', () => {
 
     await recordLoginFailure('user-last@example.test', ip);
     expect(await isLoginBlocked('fresh@example.test', ip)).toBe(true);
+  });
+
+  it('prunes old login attempts at most once per interval', async () => {
+    const stale = () => ({
+      email: `${randomUUID()}@example.test`,
+      failedAt: new Date(Date.now() - 25 * 60 * 60 * 1000),
+    });
+    await db.insert(loginAttempts).values(stale());
+    await recordLoginFailure('first@example.test');
+    expect(await db.select().from(loginAttempts)).toHaveLength(1); // stale pruned, new kept
+
+    await db.insert(loginAttempts).values(stale());
+    await recordLoginFailure('second@example.test');
+    // Not due again yet: the second stale row survives.
+    expect(await db.select().from(loginAttempts)).toHaveLength(3);
   });
 
   it('deletes attempts older than 24 hours and keeps fresh ones', async () => {
