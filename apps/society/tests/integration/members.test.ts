@@ -18,6 +18,7 @@ import { decryptPiiWithAudit } from '../../src/lib/audit';
 import {
   createMember,
   getMember,
+  listMemberOptions,
   listMembers,
   memberSchema,
   updateMember,
@@ -317,6 +318,28 @@ describe('listMembers', () => {
 
     const guestId = await createActor(await createRole('guest', []), [karnataka]);
     await expect(listMembers({ page: 1 }, guestId)).rejects.toBeInstanceOf(ForbiddenError);
+  });
+});
+
+describe('listMemberOptions', () => {
+  it('returns every member in scope for a picker, not just the first page', async () => {
+    const viewerId = await createActor(await createRole('picker', [PERMISSIONS.MEMBER_VIEW]), [
+      karnataka,
+    ]);
+    for (let index = 1; index <= 35; index += 1) {
+      await insertMember(karnataka, `KA-${String(index).padStart(6, '0')}`);
+    }
+    await insertMember(maharashtra, 'MH-000001');
+
+    const options = await listMemberOptions(viewerId);
+
+    expect(options).toHaveLength(35);
+    expect(options[0]).toEqual({ id: expect.any(String), memberNo: 'KA-000001', name: 'Test Member' });
+    expect(options.at(-1)?.memberNo).toBe('KA-000035');
+    expect(options.every((option) => option.memberNo.startsWith('KA-'))).toBe(true);
+
+    const guestId = await createActor(await createRole('guest', []), [karnataka]);
+    await expect(listMemberOptions(guestId)).rejects.toBeInstanceOf(ForbiddenError);
   });
 });
 

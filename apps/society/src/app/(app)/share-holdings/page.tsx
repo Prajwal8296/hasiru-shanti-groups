@@ -23,7 +23,7 @@ import {
   shareHoldingSchema,
   shareTransferSchema,
 } from '../../../lib/holdings/service';
-import { listMembers } from '../../../lib/members/service';
+import { listMemberOptions } from '../../../lib/members/service';
 import { displayToPaise, formatPaise } from '../../../lib/money';
 import { assertPermission, hasPermission } from '../../../lib/rbac/guards';
 import { PERMISSIONS } from '../../../lib/rbac/permissions';
@@ -57,11 +57,11 @@ export default async function ShareHoldingsPage({ searchParams }: PageProps) {
   const [holdings, transfers, members] = await Promise.all([
     listShareHoldings(user.id),
     listShareTransfers(user.id),
-    listMembers({ page: 1 }, user.id),
+    listMemberOptions(user.id),
   ]);
   const { created, error } = await searchParams;
   const canCreate = hasPermission(user, PERMISSIONS.MEMBER_CREATE);
-  const memberNames = new Map(members.rows.map((member) => [member.id, `${member.memberNo} — ${member.name}`]));
+  const memberNames = new Map(members.map((member) => [member.id, `${member.memberNo} — ${member.name}`]));
 
   async function holdingAction(formData: FormData) {
     'use server';
@@ -155,9 +155,9 @@ export default async function ShareHoldingsPage({ searchParams }: PageProps) {
             </CardDescription>
             <form action={holdingAction} className="mt-4 grid gap-4 sm:grid-cols-2">
               <FormField id="holding-member" label="Member" required>
-                <Select id="holding-member" name="memberId" required defaultValue="" disabled={members.rows.length === 0}>
+                <Select id="holding-member" name="memberId" required defaultValue="" disabled={members.length === 0}>
                   <option value="" disabled>Select a member</option>
-                  {members.rows.map((member) => (
+                  {members.map((member) => (
                     <option key={member.id} value={member.id}>{memberNames.get(member.id)}</option>
                   ))}
                 </Select>
@@ -169,7 +169,7 @@ export default async function ShareHoldingsPage({ searchParams }: PageProps) {
                 <Input id="holding-face-value" name="faceValue" inputMode="decimal" placeholder="10.00" required />
               </FormField>
               <div className="sm:col-span-2">
-                <Button type="submit" disabled={members.rows.length === 0}>Record holding</Button>
+                <Button type="submit" disabled={members.length === 0}>Record holding</Button>
               </div>
             </form>
           </Card>
@@ -179,17 +179,17 @@ export default async function ShareHoldingsPage({ searchParams }: PageProps) {
             <CardDescription>Both members must belong to the same branch.</CardDescription>
             <form action={transferAction} className="mt-4 grid gap-4 sm:grid-cols-2">
               <FormField id="transfer-from" label="From member" required>
-                <Select id="transfer-from" name="fromMemberId" required defaultValue="" disabled={members.rows.length === 0}>
+                <Select id="transfer-from" name="fromMemberId" required defaultValue="" disabled={members.length === 0}>
                   <option value="" disabled>Select a member</option>
-                  {members.rows.map((member) => (
+                  {members.map((member) => (
                     <option key={member.id} value={member.id}>{memberNames.get(member.id)}</option>
                   ))}
                 </Select>
               </FormField>
               <FormField id="transfer-to" label="To member" required>
-                <Select id="transfer-to" name="toMemberId" required defaultValue="" disabled={members.rows.length === 0}>
+                <Select id="transfer-to" name="toMemberId" required defaultValue="" disabled={members.length === 0}>
                   <option value="" disabled>Select a member</option>
-                  {members.rows.map((member) => (
+                  {members.map((member) => (
                     <option key={member.id} value={member.id}>{memberNames.get(member.id)}</option>
                   ))}
                 </Select>
@@ -201,7 +201,7 @@ export default async function ShareHoldingsPage({ searchParams }: PageProps) {
                 <Input id="transfer-reason" name="reason" maxLength={500} />
               </FormField>
               <div className="sm:col-span-2">
-                <Button type="submit" disabled={members.rows.length === 0}>Record transfer</Button>
+                <Button type="submit" disabled={members.length === 0}>Record transfer</Button>
               </div>
             </form>
           </Card>

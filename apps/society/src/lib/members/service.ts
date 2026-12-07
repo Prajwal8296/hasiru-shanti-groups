@@ -166,6 +166,27 @@ export async function listMembers(
   return { rows, total: Number(total) };
 }
 
+/**
+ * Every member in the actor's branch scope, trimmed to what a picker needs.
+ * Unlike `listMembers` this is deliberately unpaginated: a select input that
+ * silently stops at the first page makes members past it unselectable. Callers
+ * render it as a dropdown, so the payload stays to id, member number and name.
+ */
+export async function listMemberOptions(
+  actorId: string,
+): Promise<{ id: string; memberNo: string; name: string }[]> {
+  const actor = await authorizeActor(actorId, PERMISSIONS.MEMBER_VIEW);
+  const scope = scopedBranchIds(actor);
+  if (scope && scope.length === 0) {
+    return [];
+  }
+  return db
+    .select({ id: members.id, memberNo: members.memberNo, name: members.name })
+    .from(members)
+    .where(scope ? inArray(members.branchId, scope) : undefined)
+    .orderBy(asc(members.memberNo));
+}
+
 /** Read one member, refusing records in branches outside the actor's scope. */
 export async function getMember(
   id: string,

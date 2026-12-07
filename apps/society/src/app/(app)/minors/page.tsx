@@ -15,7 +15,7 @@ import {
   TableRow,
 } from '../../../components/ui/table';
 import { createMinor, listMinors, minorSchema } from '../../../lib/holdings/service';
-import { listMembers } from '../../../lib/members/service';
+import { listMemberOptions } from '../../../lib/members/service';
 import { assertPermission, hasPermission } from '../../../lib/rbac/guards';
 import { PERMISSIONS } from '../../../lib/rbac/permissions';
 
@@ -34,11 +34,11 @@ export default async function MinorsPage({ searchParams }: PageProps) {
   const user = await assertPermission(PERMISSIONS.MEMBER_VIEW);
   const [rows, members] = await Promise.all([
     listMinors(user.id),
-    listMembers({ page: 1 }, user.id),
+    listMemberOptions(user.id),
   ]);
   const { created, error } = await searchParams;
   const canCreate = hasPermission(user, PERMISSIONS.MEMBER_CREATE);
-  const memberNames = new Map(members.rows.map((member) => [member.id, `${member.memberNo} — ${member.name}`]));
+  const memberNames = new Map(members.map((member) => [member.id, `${member.memberNo} — ${member.name}`]));
 
   async function createAction(formData: FormData) {
     'use server';
@@ -89,9 +89,9 @@ export default async function MinorsPage({ searchParams }: PageProps) {
           <CardDescription>Choose the member whose account holds the minor&apos;s details.</CardDescription>
           <form action={createAction} className="mt-4 grid gap-4 sm:grid-cols-2">
             <FormField id="minor-member" label="Member" required>
-              <Select id="minor-member" name="memberId" required defaultValue="" disabled={members.rows.length === 0}>
+              <Select id="minor-member" name="memberId" required defaultValue="" disabled={members.length === 0}>
                 <option value="" disabled>Select a member</option>
-                {members.rows.map((member) => (
+                {members.map((member) => (
                   <option key={member.id} value={member.id}>{memberNames.get(member.id)}</option>
                 ))}
               </Select>
@@ -106,7 +106,7 @@ export default async function MinorsPage({ searchParams }: PageProps) {
               <Input id="minor-relation" name="relation" maxLength={80} />
             </FormField>
             <div className="sm:col-span-2">
-              <Button type="submit" disabled={members.rows.length === 0}>Record minor</Button>
+              <Button type="submit" disabled={members.length === 0}>Record minor</Button>
             </div>
           </form>
         </Card>
