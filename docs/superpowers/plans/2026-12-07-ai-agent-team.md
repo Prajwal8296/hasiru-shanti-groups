@@ -112,8 +112,10 @@ Verification: savings integration 54/54 green; full app suite 321/321 green; `ts
 - 12 repos cloned shallow into `/Users/prajwalh/Desktop/agent-sources/` (outside the Website repo): 100x-engineer-skill, ECC, Superpowers, anthropics/skills, google/skills, prime-agent, agentmemory, OmniRoute, cc-switch, agenttrail, last30days-skill, awesome-harness-engineering. Manifest: `agent-sources/README.md`.
 - YouTube source `https://youtu.be/NAcXnV03r_w` captured as timed transcript + notes: `agent-sources/youtube/SOURCE.md`.
 - MCP endpoints corrected in `~/.config/opencode/opencode.json`: Linear `/sse` → `/mcp`; Snyk remote → local `npx -y snyk@latest mcp -t stdio` (Snyk has no hosted remote server).
-- `opencode mcp list` after fixes: connected = context7, filesystem, playwright, postgres; needs authentication = github, figma, linear, notion, sentry, slack; pending = snyk (local CLI).
-- OAuth sign-in and Snyk CLI auth require the human in OpenCode (`/mcps` → select server → sign in; Snyk: `npx -y snyk@latest auth`). No tokens were invented or stored in config.
+- MCP auth completed 2026-12-07 via `opencode mcp auth` flows (links opened in browser tabs): figma, linear, notion, sentry, slack — all ✓ connected. Slack required the pre-registered client from Slack's docs plus `callback_port: 3118` and `redirect_uri: http://localhost:3118/callback` (127.0.0.1 was rejected as a redirect mismatch).
+- Snyk authenticated with `npx -y snyk@latest auth`; the local MCP server needed `protocol: "legacy"` to skip OpenCode's 2026-07-28 probe, which timed out. Snyk ✓ connected.
+- GitHub's Copilot MCP auth server supports neither CIMD nor DCR; config now uses GitHub-documented header auth (`oauth: false`, `Authorization: Bearer {env:GITHUB_PAT}`). Awaiting the human to export `GITHUB_PAT` in OpenCode's environment and restart the service — currently the empty header yields HTTP 400.
+- Final `opencode mcp list`: ✓ context7, figma, filesystem, linear, notion, playwright, postgres, sentry, slack, snyk; ✗ github (PAT pending). No secrets stored in config.
 
 ---
 
