@@ -107,6 +107,16 @@ Verification: savings integration 54/54 green; full app suite 321/321 green; `ts
 
 ---
 
+## Source checkouts + MCP auth (2026-12-07)
+
+- 12 repos cloned shallow into `/Users/prajwalh/Desktop/agent-sources/` (outside the Website repo): 100x-engineer-skill, ECC, Superpowers, anthropics/skills, google/skills, prime-agent, agentmemory, OmniRoute, cc-switch, agenttrail, last30days-skill, awesome-harness-engineering. Manifest: `agent-sources/README.md`.
+- YouTube source `https://youtu.be/NAcXnV03r_w` captured as timed transcript + notes: `agent-sources/youtube/SOURCE.md`.
+- MCP endpoints corrected in `~/.config/opencode/opencode.json`: Linear `/sse` → `/mcp`; Snyk remote → local `npx -y snyk@latest mcp -t stdio` (Snyk has no hosted remote server).
+- `opencode mcp list` after fixes: connected = context7, filesystem, playwright, postgres; needs authentication = github, figma, linear, notion, sentry, slack; pending = snyk (local CLI).
+- OAuth sign-in and Snyk CLI auth require the human in OpenCode (`/mcps` → select server → sign in; Snyk: `npx -y snyk@latest auth`). No tokens were invented or stored in config.
+
+---
+
 ## Handoff
 
 Plan saved to `docs/superpowers/plans/2026-12-07-ai-agent-team.md`.
