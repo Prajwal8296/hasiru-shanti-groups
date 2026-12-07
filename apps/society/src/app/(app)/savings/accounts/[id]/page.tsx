@@ -64,6 +64,69 @@ function typeLabel(type: string): string {
   return type.slice(0, 1).toUpperCase() + type.slice(1);
 }
 
+/**
+ * Module-scope helpers for the posting actions. Inline server actions may only
+ * close over serializable values: a local function captured by the closure
+ * fails at render time ("Functions cannot be passed directly to Client
+ * Components"), which unit SSR tests cannot catch.
+ */
+function parsePost(formData: FormData, accountId: string) {
+  const amount = formData.get('amount');
+  const memo = formData.get('memo');
+  const requestId = formData.get('requestId');
+  let paise: bigint;
+  try {
+    paise = displayToPaise(typeof amount === 'string' ? amount : '');
+  } catch {
+    return null;
+  }
+  return savingTransactionSchema.safeParse({
+    accountId,
+    paise,
+    memo: typeof memo === 'string' && memo.trim() ? memo.trim() : undefined,
+    requestId: typeof requestId === 'string' && requestId ? requestId : undefined,
+  });
+}
+
+async function postMoney(
+  kind: 'deposit' | 'withdrawal',
+  formData: FormData,
+  accountId: string,
+  detailPath: string,
+) {
+  const actor = await assertPermission(PERMISSIONS.SAVINGS_TRANSACT);
+  // Keep the raw strings before parsing so a rejected request can re-render
+  // the form with exactly what the user typed.
+  const amount = typeof formData.get('amount') === 'string' ? (formData.get('amount') as string) : '';
+  const memo = typeof formData.get('memo') === 'string' ? (formData.get('memo') as string) : '';
+  const parsed = parsePost(formData, accountId);
+  if (!parsed || !parsed.success) {
+    redirect(savingsFailureUrl(detailPath, 'amount', { amount, memo }));
+  }
+  try {
+    if (kind === 'deposit') {
+      await deposit(parsed.data, actor.id);
+    } else {
+      await withdraw(parsed.data, actor.id);
+    }
+  } catch (caught) {
+    const failure = classifyPostFailure(caught);
+    redirect(
+      savingsFailureUrl(
+        detailPath,
+        failure.code,
+        { amount, memo },
+        failure.code === 'insufficient'
+          ? { availablePaise: failure.availablePaise, requestedPaise: failure.requestedPaise }
+          : undefined,
+      ),
+    );
+  }
+  revalidatePath(detailPath);
+  revalidatePath('/savings/accounts');
+  redirect(`${detailPath}?posted=${kind}`);
+}
+
 export default async function SavingsAccountDetailPage({ params, searchParams }: PageProps) {
   const user = await assertPermission(PERMISSIONS.SAVINGS_VIEW);
   const { id } = await params;
@@ -95,71 +158,20 @@ export default async function SavingsAccountDetailPage({ params, searchParams }:
     .filter((row) => row.type !== 'reversal')
     .map((row) => row.id);
   const detailPath = `/savings/accounts/${account.id}`;
+  const accountId = account.id;
   // One posting token per rendered form. A retry (double click or browser
   // resubmit) replays the first movement instead of posting the same cash again.
   const depositRequestId = randomUUID();
   const withdrawRequestId = randomUUID();
 
-  function parsePost(formData: FormData) {
-    const amount = formData.get('amount');
-    const memo = formData.get('memo');
-    const requestId = formData.get('requestId');
-    let paise: bigint;
-    try {
-      paise = displayToPaise(typeof amount === 'string' ? amount : '');
-    } catch {
-      return null;
-    }
-    return savingTransactionSchema.safeParse({
-      accountId: account.id,
-      paise,
-      memo: typeof memo === 'string' && memo.trim() ? memo.trim() : undefined,
-      requestId: typeof requestId === 'string' && requestId ? requestId : undefined,
-    });
-  }
-
-  async function postMoney(kind: 'deposit' | 'withdrawal', formData: FormData) {
-    const actor = await assertPermission(PERMISSIONS.SAVINGS_TRANSACT);
-    // Keep the raw strings before parsing so a rejected request can re-render
-    // the form with exactly what the user typed.
-    const amount = typeof formData.get('amount') === 'string' ? (formData.get('amount') as string) : '';
-    const memo = typeof formData.get('memo') === 'string' ? (formData.get('memo') as string) : '';
-    const parsed = parsePost(formData);
-    if (!parsed || !parsed.success) {
-      redirect(savingsFailureUrl(detailPath, 'amount', { amount, memo }));
-    }
-    try {
-      if (kind === 'deposit') {
-        await deposit(parsed.data, actor.id);
-      } else {
-        await withdraw(parsed.data, actor.id);
-      }
-    } catch (caught) {
-      const failure = classifyPostFailure(caught);
-      redirect(
-        savingsFailureUrl(
-          detailPath,
-          failure.code,
-          { amount, memo },
-          failure.code === 'insufficient'
-            ? { availablePaise: failure.availablePaise, requestedPaise: failure.requestedPaise }
-            : undefined,
-        ),
-      );
-    }
-    revalidatePath(detailPath);
-    revalidatePath('/savings/accounts');
-    redirect(`${detailPath}?posted=${kind}`);
-  }
-
   async function depositAction(formData: FormData) {
     'use server';
-    await postMoney('deposit', formData);
+    await postMoney('deposit', formData, accountId, detailPath);
   }
 
   async function withdrawAction(formData: FormData) {
     'use server';
-    await postMoney('withdrawal', formData);
+    await postMoney('withdrawal', formData, accountId, detailPath);
   }
 
   async function reverseAction(formData: FormData) {
