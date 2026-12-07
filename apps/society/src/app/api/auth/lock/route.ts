@@ -9,5 +9,5 @@ export async function POST(request: Request): Promise<NextResponse> {
     await lockSession(token);
   }
 
-  return NextResponse.redirect(new URL('/lockscreen', request.url), { status: 303 });
+  return new NextResponse(null, { status: 303, headers: { location: '/lockscreen' } });
 }

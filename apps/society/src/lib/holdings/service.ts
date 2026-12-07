@@ -1,25 +1,24 @@
-import { asc, eq, inArray } from 'drizzle-orm';
+import { asc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   db,
   form15Records,
+  members,
   minors,
   shareCertificates,
   shareHoldings,
   shareTransfers,
-  users,
-  type User,
+  type Db,
 } from '../../db';
 import { appendAudit } from '../audit';
+import { isUniqueViolation } from '../db/errors';
+import { ensureLedgerAccountInTx, postEntriesInTx } from '../ledger/service';
 import { getMember } from '../members/service';
-import {
-  assertBranchAccess,
-  ForbiddenError,
-  hasPermission,
-  refreshAccess,
-  scopedBranches,
-} from '../rbac/guards';
+import { authorizeActor, scopedBranchIds } from '../rbac/authorize';
+import { assertBranchAccess } from '../rbac/guards';
 import { PERMISSIONS, type Permission } from '../rbac/permissions';
+import { assertTxAccess } from '../rbac/tx-access';
+import { assertRulesVerifiedInTx } from '../rules/gate';
 
 /**
  * Minors, share records and Form 15 declarations are append-only: the service
@@ -39,6 +38,14 @@ const paiseSchema = z
   .transform((value) => BigInt(value));
 const optionalPaiseSchema = paiseSchema.nullish().transform((value) => value ?? null);
 
+/** Fixed ledger accounts for a cash share purchase; seeded per branch. */
+const CASH_ACCOUNT = { code: 'CASH', name: 'Cash', type: 'asset' } as const;
+const SHARE_CAPITAL_ACCOUNT = {
+  code: 'SHARE_CAPITAL',
+  name: 'Member share capital',
+  type: 'equity',
+} as const;
+
 export const minorSchema = z.object({
   memberId: z.uuid(),
   name: z.string().trim().min(1, 'Name is required').max(120),
@@ -49,8 +56,7 @@ export const minorSchema = z.object({
 export const shareHoldingSchema = z.object({
   memberId: z.uuid(),
   shares: z.number().int().positive('Shares must be a positive whole number'),
-  faceValuePaise: paiseSchema,
-  amountPaise: paiseSchema,
+  faceValuePaise: paiseSchema.refine((value) => value > 0n, 'Face value must be positive'),
 });
 
 export const shareCertificateSchema = z.object({
@@ -95,40 +101,11 @@ export class DuplicateCertificateNoError extends Error {
   }
 }
 
-/** A lost check-then-insert race still deserves the same friendly error. */
-function isUniqueViolation(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) {
-    return false;
+export class InsufficientSharesError extends Error {
+  constructor(memberId: string, available: number, requested: number) {
+    super(`Member holds ${available} shares; ${requested} requested: ${memberId}`);
+    this.name = 'InsufficientSharesError';
   }
-  const code = (error as { code?: unknown }).code;
-  const cause = (error as { cause?: unknown }).cause;
-  return code === '23505' || (cause !== undefined && isUniqueViolation(cause));
-}
-
-/**
- * Never trust a caller-supplied identity: reload the actor, its permission
- * matrix and its branch assignments from the database on every call.
- */
-async function authorizeActor(actorId: string, permission: Permission): Promise<User> {
-  const [actor] = await db
-    .select()
-    .from(users)
-    .where(eq(users.id, actorId))
-    .limit(1);
-  if (!actor || !actor.isActive) {
-    throw new ForbiddenError('Unknown or inactive actor');
-  }
-  await refreshAccess(actor);
-  if (!hasPermission(actor, permission)) {
-    throw new ForbiddenError(`Missing permission: ${permission}`);
-  }
-  return actor;
-}
-
-/** `undefined` means unrestricted (admin); an empty array sees nothing. */
-function scopedBranchIds(actor: User): string[] | undefined {
-  const scope = scopedBranches(actor);
-  return scope.includes('*') ? undefined : scope;
 }
 
 function paiseString(value: bigint | null): string | null {
@@ -250,6 +227,28 @@ export async function createMinor(input: CreateMinorInput, actorId: string): Pro
   });
 }
 
+/** Shares a member currently holds: allotments minus transfers out plus transfers in. */
+export async function memberShareBalanceInTx(tx: Db, memberId: string): Promise<number> {
+  const [held] = await tx
+    .select({ total: sql<string>`coalesce(sum(${shareHoldings.shares}), 0)` })
+    .from(shareHoldings)
+    .where(eq(shareHoldings.memberId, memberId));
+  const [transferredOut] = await tx
+    .select({ total: sql<string>`coalesce(sum(${shareTransfers.shares}), 0)` })
+    .from(shareTransfers)
+    .where(eq(shareTransfers.fromMemberId, memberId));
+  const [transferredIn] = await tx
+    .select({ total: sql<string>`coalesce(sum(${shareTransfers.shares}), 0)` })
+    .from(shareTransfers)
+    .where(eq(shareTransfers.toMemberId, memberId));
+
+  return (
+    Number(held?.total ?? 0) -
+    Number(transferredOut?.total ?? 0) +
+    Number(transferredIn?.total ?? 0)
+  );
+}
+
 export async function recordShareHolding(
   input: RecordShareHoldingInput,
   actorId: string,
@@ -257,8 +256,30 @@ export async function recordShareHolding(
   const data = shareHoldingSchema.parse(input);
   const member = await linkedMember(data.memberId, actorId, PERMISSIONS.MEMBER_CREATE);
   const actor = await authorizeActor(actorId, PERMISSIONS.MEMBER_CREATE);
+  const amountPaise = BigInt(data.shares) * data.faceValuePaise;
 
   return db.transaction(async (tx) => {
+    // A cash share purchase moves money: re-authorize from the transaction's
+    // rows, pass the branch go-live gate, then post the voucher before the
+    // holding row so the register and the books reconcile.
+    await assertTxAccess(tx, actor.id, PERMISSIONS.MEMBER_CREATE, member.branchId);
+    await assertRulesVerifiedInTx(tx, member.branchId);
+    const cash = await ensureLedgerAccountInTx(tx, member.branchId, CASH_ACCOUNT);
+    const shareCapital = await ensureLedgerAccountInTx(
+      tx,
+      member.branchId,
+      SHARE_CAPITAL_ACCOUNT,
+    );
+    const { voucherId } = await postEntriesInTx(tx, {
+      branchId: member.branchId,
+      memo: `Share purchase ${member.memberNo}: ${data.shares} share(s)`.slice(0, 500),
+      actorId: actor.id,
+      entries: [
+        { accountId: cash.id, direction: 'debit', paise: amountPaise },
+        { accountId: shareCapital.id, direction: 'credit', paise: amountPaise },
+      ],
+    });
+
     const [created] = await tx
       .insert(shareHoldings)
       .values({
@@ -266,7 +287,8 @@ export async function recordShareHolding(
         memberId: member.id,
         shares: data.shares,
         faceValuePaise: data.faceValuePaise,
-        amountPaise: data.amountPaise,
+        amountPaise,
+        voucherId,
       })
       .returning();
     if (!created) {
@@ -285,6 +307,7 @@ export async function recordShareHolding(
           shares: created.shares,
           faceValuePaise: paiseString(created.faceValuePaise),
           amountPaise: paiseString(created.amountPaise),
+          voucherId,
         },
       },
       tx,
@@ -302,6 +325,21 @@ export async function issueShareCertificate(
   const actor = await authorizeActor(actorId, PERMISSIONS.MEMBER_CREATE);
 
   return db.transaction(async (tx) => {
+    // Lock the member row first: two concurrent issuances would otherwise both
+    // read the same available shares and each pass the check below.
+    const [locked] = await tx
+      .select({ id: members.id })
+      .from(members)
+      .where(eq(members.id, member.id))
+      .for('update');
+    if (!locked) {
+      throw new Error(`Member not found: ${member.id}`);
+    }
+    const available = await memberShareBalanceInTx(tx, member.id);
+    if (data.shares > available) {
+      throw new InsufficientSharesError(member.id, available, data.shares);
+    }
+
     const [duplicate] = await tx
       .select({ id: shareCertificates.id })
       .from(shareCertificates)
@@ -367,6 +405,19 @@ export async function recordShareTransfer(
   const actor = await authorizeActor(actorId, PERMISSIONS.MEMBER_CREATE);
 
   return db.transaction(async (tx) => {
+    const [locked] = await tx
+      .select({ id: members.id })
+      .from(members)
+      .where(eq(members.id, from.id))
+      .for('update');
+    if (!locked) {
+      throw new Error(`Member not found: ${from.id}`);
+    }
+    const available = await memberShareBalanceInTx(tx, from.id);
+    if (data.shares > available) {
+      throw new InsufficientSharesError(from.id, available, data.shares);
+    }
+
     const [created] = await tx
       .insert(shareTransfers)
       .values({

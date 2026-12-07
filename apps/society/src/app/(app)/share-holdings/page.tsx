@@ -15,6 +15,7 @@ import {
   TableRow,
 } from '../../../components/ui/table';
 import {
+  InsufficientSharesError,
   listShareHoldings,
   listShareTransfers,
   recordShareHolding,
@@ -22,7 +23,7 @@ import {
   shareHoldingSchema,
   shareTransferSchema,
 } from '../../../lib/holdings/service';
-import { listMembers } from '../../../lib/members/service';
+import { listMemberOptions } from '../../../lib/members/service';
 import { displayToPaise, formatPaise } from '../../../lib/money';
 import { assertPermission, hasPermission } from '../../../lib/rbac/guards';
 import { PERMISSIONS } from '../../../lib/rbac/permissions';
@@ -56,11 +57,11 @@ export default async function ShareHoldingsPage({ searchParams }: PageProps) {
   const [holdings, transfers, members] = await Promise.all([
     listShareHoldings(user.id),
     listShareTransfers(user.id),
-    listMembers({ page: 1 }, user.id),
+    listMemberOptions(user.id),
   ]);
   const { created, error } = await searchParams;
   const canCreate = hasPermission(user, PERMISSIONS.MEMBER_CREATE);
-  const memberNames = new Map(members.rows.map((member) => [member.id, `${member.memberNo} — ${member.name}`]));
+  const memberNames = new Map(members.map((member) => [member.id, `${member.memberNo} — ${member.name}`]));
 
   async function holdingAction(formData: FormData) {
     'use server';
@@ -69,7 +70,6 @@ export default async function ShareHoldingsPage({ searchParams }: PageProps) {
       memberId: formData.get('memberId'),
       shares: Number(formData.get('shares')),
       faceValuePaise: paise(formData, 'faceValue'),
-      amountPaise: paise(formData, 'amount'),
     });
     if (!parsed.success) {
       redirect('/share-holdings?error=invalid');
@@ -97,7 +97,10 @@ export default async function ShareHoldingsPage({ searchParams }: PageProps) {
     }
     try {
       await recordShareTransfer(parsed.data, actor.id);
-    } catch {
+    } catch (error) {
+      if (error instanceof InsufficientSharesError) {
+        redirect('/share-holdings?error=shares');
+      }
       redirect('/share-holdings?error=create-transfer');
     }
     revalidatePath('/share-holdings');
@@ -117,9 +120,11 @@ export default async function ShareHoldingsPage({ searchParams }: PageProps) {
         ? 'Choose two different members and a positive share count.'
         : error === 'create'
           ? 'The share holding could not be recorded.'
-          : error === 'create-transfer'
-            ? 'The share transfer could not be recorded.'
-            : undefined;
+          : error === 'shares'
+            ? 'That member does not hold enough shares for this transfer.'
+            : error === 'create-transfer'
+              ? 'The share transfer could not be recorded.'
+              : undefined;
 
   return (
     <div className="space-y-6">
@@ -145,12 +150,14 @@ export default async function ShareHoldingsPage({ searchParams }: PageProps) {
         <>
           <Card>
             <CardTitle>Record a share holding</CardTitle>
-            <CardDescription>Amounts are entered in rupees and stored as integer paise.</CardDescription>
+            <CardDescription>
+              Enter the face value per share; the total amount is computed as shares × face value and stored as integer paise.
+            </CardDescription>
             <form action={holdingAction} className="mt-4 grid gap-4 sm:grid-cols-2">
               <FormField id="holding-member" label="Member" required>
-                <Select id="holding-member" name="memberId" required defaultValue="" disabled={members.rows.length === 0}>
+                <Select id="holding-member" name="memberId" required defaultValue="" disabled={members.length === 0}>
                   <option value="" disabled>Select a member</option>
-                  {members.rows.map((member) => (
+                  {members.map((member) => (
                     <option key={member.id} value={member.id}>{memberNames.get(member.id)}</option>
                   ))}
                 </Select>
@@ -161,11 +168,8 @@ export default async function ShareHoldingsPage({ searchParams }: PageProps) {
               <FormField id="holding-face-value" label="Face value per share (₹)" required>
                 <Input id="holding-face-value" name="faceValue" inputMode="decimal" placeholder="10.00" required />
               </FormField>
-              <FormField id="holding-amount" label="Total amount (₹)" required>
-                <Input id="holding-amount" name="amount" inputMode="decimal" placeholder="50.00" required />
-              </FormField>
               <div className="sm:col-span-2">
-                <Button type="submit" disabled={members.rows.length === 0}>Record holding</Button>
+                <Button type="submit" disabled={members.length === 0}>Record holding</Button>
               </div>
             </form>
           </Card>
@@ -175,17 +179,17 @@ export default async function ShareHoldingsPage({ searchParams }: PageProps) {
             <CardDescription>Both members must belong to the same branch.</CardDescription>
             <form action={transferAction} className="mt-4 grid gap-4 sm:grid-cols-2">
               <FormField id="transfer-from" label="From member" required>
-                <Select id="transfer-from" name="fromMemberId" required defaultValue="" disabled={members.rows.length === 0}>
+                <Select id="transfer-from" name="fromMemberId" required defaultValue="" disabled={members.length === 0}>
                   <option value="" disabled>Select a member</option>
-                  {members.rows.map((member) => (
+                  {members.map((member) => (
                     <option key={member.id} value={member.id}>{memberNames.get(member.id)}</option>
                   ))}
                 </Select>
               </FormField>
               <FormField id="transfer-to" label="To member" required>
-                <Select id="transfer-to" name="toMemberId" required defaultValue="" disabled={members.rows.length === 0}>
+                <Select id="transfer-to" name="toMemberId" required defaultValue="" disabled={members.length === 0}>
                   <option value="" disabled>Select a member</option>
-                  {members.rows.map((member) => (
+                  {members.map((member) => (
                     <option key={member.id} value={member.id}>{memberNames.get(member.id)}</option>
                   ))}
                 </Select>
@@ -197,7 +201,7 @@ export default async function ShareHoldingsPage({ searchParams }: PageProps) {
                 <Input id="transfer-reason" name="reason" maxLength={500} />
               </FormField>
               <div className="sm:col-span-2">
-                <Button type="submit" disabled={members.rows.length === 0}>Record transfer</Button>
+                <Button type="submit" disabled={members.length === 0}>Record transfer</Button>
               </div>
             </form>
           </Card>

@@ -4,21 +4,17 @@ import {
   db,
   ledgerAccounts,
   ledgerEntries,
-  users,
   vouchers,
   type Db,
-  type User,
 } from '../../db';
 import { appendAudit } from '../audit';
+import { todayInIndia } from '../dates';
+import { isUniqueViolation, uniqueViolationConstraint } from '../db/errors';
 import { addPaise } from '../money';
-import {
-  assertBranchAccess,
-  ForbiddenError,
-  hasPermission,
-  refreshAccess,
-  scopedBranches,
-} from '../rbac/guards';
+import { authorizeActor, scopedBranchIds } from '../rbac/authorize';
+import { assertBranchAccess } from '../rbac/guards';
 import { PERMISSIONS, type Permission } from '../rbac/permissions';
+import { assertTxAccess } from '../rbac/tx-access';
 import { assertRulesVerifiedInTx } from '../rules/gate';
 import {
   ledgerAccountSchema,
@@ -95,54 +91,14 @@ export class VoucherAlreadyReversedError extends Error {
   }
 }
 
-/** Drizzle wraps driver errors; a unique violation lives on `code` or a cause. */
-function isUniqueViolation(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) {
-    return false;
-  }
-  const code = (error as { code?: unknown }).code;
-  const cause = (error as { cause?: unknown }).cause;
-  return code === '23505' || (cause !== undefined && isUniqueViolation(cause));
-}
-
-/** Identify which unique index a driver error violated, if it reports one. */
-function uniqueViolationConstraint(error: unknown): string | undefined {
-  if (typeof error !== 'object' || error === null) {
-    return undefined;
-  }
-  const violation = error as { constraint?: unknown; cause?: unknown };
-  if (typeof violation.constraint === 'string') {
-    return violation.constraint;
-  }
-  return uniqueViolationConstraint(violation.cause);
-}
-
-/** Reload the actor and its grants on every call; never trust browser identity. */
-async function authorizeActor(actorId: string, permission: Permission): Promise<User> {
-  const [actor] = await db
-    .select()
-    .from(users)
-    .where(and(eq(users.id, actorId), eq(users.isActive, true)))
-    .limit(1);
-  if (!actor) {
-    throw new ForbiddenError('Unknown or inactive actor');
-  }
-  await refreshAccess(actor);
-  if (!hasPermission(actor, permission)) {
-    throw new ForbiddenError(`Missing permission: ${permission}`);
-  }
-  return actor;
-}
-
-/** `undefined` means unrestricted (admin); an empty array sees nothing. */
-function scopedBranchIds(actor: User): string[] | undefined {
-  const scope = scopedBranches(actor);
-  return scope.includes('*') ? undefined : scope;
+/** Voucher numbers carry the IST calendar day, matching every displayed date. */
+export function voucherNoFor(date: Date): string {
+  const day = todayInIndia(date).replace(/-/g, '');
+  return `V-${day}-${randomUUID().replace(/-/g, '').slice(0, 10).toUpperCase()}`;
 }
 
 function generateVoucherNo(): string {
-  const day = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-  return `V-${day}-${randomUUID().replace(/-/g, '').slice(0, 10).toUpperCase()}`;
+  return voucherNoFor(new Date());
 }
 
 function paiseString(value: bigint): string {
@@ -198,6 +154,59 @@ export async function createLedgerAccount(
     );
     return created;
   });
+}
+
+export type LedgerAccountSpec = {
+  code: string;
+  name: string;
+  type: 'asset' | 'liability' | 'equity' | 'income' | 'expense';
+};
+
+/**
+ * Resolve a fixed posting account for a branch using the caller's transaction.
+ * Seed creates the well-known accounts for branches that existed at startup; a
+ * branch created later is ensured here, inside the posting transaction, so the
+ * unique (branch, code) index is the only backstop needed against a concurrent
+ * first post. Inactive accounts fail closed rather than silently reposting.
+ */
+export async function ensureLedgerAccountInTx(
+  tx: Db,
+  branchId: string,
+  spec: LedgerAccountSpec,
+): Promise<{ id: string; isActive: boolean }> {
+  const where = and(eq(ledgerAccounts.branchId, branchId), eq(ledgerAccounts.code, spec.code));
+  let [account] = await tx
+    .select({ id: ledgerAccounts.id, isActive: ledgerAccounts.isActive })
+    .from(ledgerAccounts)
+    .where(where)
+    .limit(1);
+  if (!account) {
+    try {
+      [account] = await tx
+        .insert(ledgerAccounts)
+        .values({ branchId, ...spec })
+        .onConflictDoNothing()
+        .returning({ id: ledgerAccounts.id, isActive: ledgerAccounts.isActive });
+    } catch (error) {
+      if (!isUniqueViolation(error)) {
+        throw error;
+      }
+    }
+    if (!account) {
+      [account] = await tx
+        .select({ id: ledgerAccounts.id, isActive: ledgerAccounts.isActive })
+        .from(ledgerAccounts)
+        .where(where)
+        .limit(1);
+    }
+  }
+  if (!account) {
+    throw new Error(`Ledger account not found: ${spec.code}`);
+  }
+  if (!account.isActive) {
+    throw new Error(`Ledger account is inactive: ${spec.code}`);
+  }
+  return account;
 }
 
 /** Read-only, branch-scoped chart of accounts. */
@@ -332,6 +341,9 @@ export async function postEntries(
   assertBranchAccess(actor, data.branchId);
 
   return db.transaction(async (tx) => {
+    // A grant or branch assignment revoked after the pre-transaction refresh
+    // must stop this posting: re-read them through the transaction first.
+    await assertTxAccess(tx, actor.id, PERMISSIONS.LEDGER_POST, data.branchId);
     // No writes happen before the branch-aware go-live gate passes.
     await assertRulesVerifiedInTx(tx, data.branchId);
     return postEntriesInTx(tx, { ...data, actorId: actor.id });
@@ -455,6 +467,9 @@ export async function reverseVoucher(
   assertBranchAccess(actor, original.branchId);
 
   return db.transaction(async (tx) => {
+    // Re-read the grant through the transaction: a revocation between the
+    // refresh above and this write must still stop the reversal.
+    await assertTxAccess(tx, actor.id, PERMISSIONS.LEDGER_REVERSE, original.branchId);
     // A reversal changes balances too: it must pass the same live gate as a
     // posting, inside the transaction and before any write.
     await assertRulesVerifiedInTx(tx, original.branchId);

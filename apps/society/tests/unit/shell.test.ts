@@ -43,9 +43,11 @@ describe('app shell markup', () => {
     const topbar = render(createElement(Topbar, { user }));
     expect(topbar).toContain('action="/api/auth/lock"');
     expect(topbar).toContain('action="/api/auth/logout"');
+    expect(topbar).toContain('action="/api/auth/logout-all"');
     expect(topbar).toContain('method="post"');
     expect(topbar).toContain('>Lock screen<');
     expect(topbar).toContain('>Sign out<');
+    expect(topbar).toContain('>Sign out everywhere<');
 
     const switcher = render(createElement(BranchSwitcher, { branches: ['*', 'b-1'] }));
     expect(switcher).toContain('for="branch-switcher"');

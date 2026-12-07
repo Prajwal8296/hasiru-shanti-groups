@@ -435,6 +435,7 @@ describe('foundation schema migration', () => {
       ).toEqual([
         { branchId: seededBranch!.id, code: 'CASH', type: 'asset' },
         { branchId: seededBranch!.id, code: 'SAVINGS_LIABILITY', type: 'liability' },
+        { branchId: seededBranch!.id, code: 'SHARE_CAPITAL', type: 'equity' },
       ]);
 
       // A second seed must be idempotent and cover branches added after bootstrap.
@@ -445,14 +446,14 @@ describe('foundation schema migration', () => {
       const allBranches = await db.select().from(branches);
       const allAccounts = await db.select().from(ledgerAccounts);
       expect(allBranches).toHaveLength(2);
-      expect(allAccounts).toHaveLength(4);
+      expect(allAccounts).toHaveLength(6);
       for (const branch of allBranches) {
         expect(
           allAccounts
             .filter((account) => account.branchId === branch.id)
             .map((account) => account.code)
             .sort(),
-        ).toEqual(['CASH', 'SAVINGS_LIABILITY']);
+        ).toEqual(['CASH', 'SAVINGS_LIABILITY', 'SHARE_CAPITAL']);
       }
     } finally {
       await close();
@@ -510,6 +511,8 @@ describe('savings schema migration', () => {
         'saving_transactions.type': 'USER-DEFINED',
         'saving_transactions.paise': 'bigint',
         'saving_transactions.actor_id': 'uuid',
+        'saving_transactions.request_id': 'text',
+        'saving_transactions.reason': 'text',
         'saving_transactions.created_at': 'timestamp with time zone',
         'saving_transactions.updated_at': 'timestamp with time zone',
       };
@@ -546,9 +549,16 @@ describe('savings schema migration', () => {
       expect(indexes.get('saving_transactions_account_id_created_at_idx')).toContain(
         '(account_id, created_at)',
       );
+      expect(indexes.get('saving_transactions_account_request_unique')).toContain(
+        '(account_id, request_id)',
+      );
+      expect(indexes.get('saving_transactions_account_request_unique')).toContain(
+        'WHERE (request_id IS NOT NULL)',
+      );
       for (const name of [
         'saving_schemes_branch_code_unique',
         'saving_accounts_branch_account_no_unique',
+        'saving_transactions_account_request_unique',
       ]) {
         expect(indexes.get(name), `${name} should be unique`).toContain('CREATE UNIQUE INDEX');
       }

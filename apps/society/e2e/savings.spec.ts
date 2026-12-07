@@ -31,10 +31,11 @@ test.describe('savings transactions', () => {
     await expect(page.getByRole('table', { name: /schemes/i })).toContainText(code);
 
     await page.goto('/settings/rules');
-    await page.getByLabel('Savings rate (bps)').fill('500');
-    await page.getByRole('button', { name: 'Save rules' }).click();
-    await page.getByRole('button', { name: 'Verify rules' }).click();
-    await expect(page.getByText(/Rules verified/)).toBeVisible();
+    const kaRules = page.getByTestId('rules-branch-KA');
+    await kaRules.getByLabel('Savings rate (bps)').fill('500');
+    await kaRules.getByRole('button', { name: 'Save KA rules' }).click();
+    await kaRules.getByRole('button', { name: 'Verify KA rules' }).click();
+    await expect(page.getByText(/Rules verified for 1 of 1 branch/)).toBeVisible();
 
     await page.goto('/savings/accounts/new');
     await page.getByRole('link', { name: 'Select', exact: true }).first().click();

@@ -31,6 +31,11 @@ const orderedMigrations = [
   '0003_ledger_constraints.sql',
   '0004_session_lock.sql',
   '0005_savings.sql',
+  '0006_login_attempts.sql',
+  '0007_kyc_view.sql',
+  '0008_rule_config_branch_idx.sql',
+  '0009_savings_hardening.sql',
+  '0010_share_capital.sql',
 ];
 
 mocks.connect.mockImplementation(async () => mocks);

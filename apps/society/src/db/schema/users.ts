@@ -96,5 +96,23 @@ export const sessions = pgTable(
   ],
 );
 
+/** Failed sign-ins, keyed by normalized email and optionally source IP. */
+export const loginAttempts = pgTable(
+  'login_attempts',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    email: text('email').notNull(),
+    ip: text('ip'),
+    failedAt: timestamp('failed_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('login_attempts_email_failed_at_idx').on(table.email, table.failedAt),
+    index('login_attempts_ip_failed_at_idx')
+      .on(table.ip, table.failedAt)
+      .where(sql`ip IS NOT NULL`),
+  ],
+);
+
 export type User = typeof users.$inferSelect;
 export type Session = typeof sessions.$inferSelect;
+export type LoginAttempt = typeof loginAttempts.$inferSelect;

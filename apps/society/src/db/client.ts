@@ -1,7 +1,38 @@
 import { drizzle } from 'drizzle-orm/node-postgres';
 import type { PgDatabase } from 'drizzle-orm/pg-core';
-import { Pool } from 'pg';
+import { Pool, type PoolConfig } from 'pg';
 import * as schema from './schema';
+
+/**
+ * Connection options shared by the runtime pool and the migration pool.
+ * Timeouts bound a hung query; TLS is opt-in via DATABASE_SSL=require so a
+ * local socket or a URL-embedded sslmode keeps working unchanged.
+ */
+export function databasePoolOptions(
+  url: string,
+  env: Record<string, string | undefined> = process.env,
+): PoolConfig {
+  const parsedMax = Number(env.DATABASE_POOL_MAX);
+  const max = Number.isInteger(parsedMax) && parsedMax > 0 ? parsedMax : 10;
+
+  const options: PoolConfig = {
+    connectionString: url,
+    max,
+    connectionTimeoutMillis: 5_000,
+    idleTimeoutMillis: 30_000,
+    statement_timeout: 30_000,
+    query_timeout: 30_000,
+    application_name: 'society-erp',
+  };
+
+  if (env.DATABASE_SSL === 'require') {
+    options.ssl = {
+      rejectUnauthorized: env.DATABASE_SSL_REJECT_UNAUTHORIZED !== 'false',
+    };
+  }
+
+  return options;
+}
 
 /**
  * Base Drizzle database type. Drizzle 0.45 requires the query-result HKT as a
@@ -39,7 +70,7 @@ export function getDb(): Db {
     throw new Error('DATABASE_URL is required to connect to the database');
   }
   if (!pool) {
-    pool = new Pool({ connectionString: url });
+    pool = new Pool(databasePoolOptions(url));
   }
   instance = drizzle(pool, { schema });
   return instance;

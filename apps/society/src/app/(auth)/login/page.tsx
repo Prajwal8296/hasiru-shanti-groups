@@ -50,6 +50,11 @@ export default async function LoginPage({
               Invalid email or password.
             </p>
           )}
+          {error === 'locked' && (
+            <p role="alert" className="text-sm text-red-700">
+              Too many failed sign-in attempts. Wait 15 minutes and try again.
+            </p>
+          )}
           <button
             type="submit"
             className="w-full rounded-md bg-slate-900 px-4 py-2 font-medium text-white hover:bg-slate-800"

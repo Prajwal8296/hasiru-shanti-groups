@@ -27,6 +27,7 @@ export const PERMISSIONS = {
   SAVINGS_OPEN: 'savings.open',
   SAVINGS_TRANSACT: 'savings.transact',
   SAVINGS_REVERSE: 'savings.reverse',
+  KYC_VIEW: 'kyc.view',
 } as const;
 
 export type Permission = (typeof PERMISSIONS)[keyof typeof PERMISSIONS];
@@ -62,6 +63,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Readonly<Record<string, readonly Permissi
     PERMISSIONS.SAVINGS_VIEW,
     PERMISSIONS.SAVINGS_OPEN,
     PERMISSIONS.SAVINGS_TRANSACT,
+    PERMISSIONS.KYC_VIEW,
   ],
   accountant: [
     PERMISSIONS.MEMBER_VIEW,
@@ -76,6 +78,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Readonly<Record<string, readonly Permissi
     PERMISSIONS.SAVINGS_VIEW,
     PERMISSIONS.SAVINGS_OPEN,
     PERMISSIONS.SAVINGS_TRANSACT,
+    PERMISSIONS.KYC_VIEW,
   ],
   collector: [
     PERMISSIONS.MEMBER_VIEW,

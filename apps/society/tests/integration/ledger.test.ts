@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { getTableConfig } from 'drizzle-orm/pg-core';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   auditLogs,
   branches,
@@ -31,9 +31,11 @@ import {
   UnknownAccountError,
   VoucherAlreadyReversedError,
   VoucherNotFoundError,
+  voucherNoFor,
 } from '../../src/lib/ledger/service';
 import { ForbiddenError, invalidatePermissionCache } from '../../src/lib/rbac/guards';
 import { PERMISSIONS } from '../../src/lib/rbac/permissions';
+import { assertTxAccess } from '../../src/lib/rbac/tx-access';
 import {
   RulesNotVerifiedError,
   saveRules,
@@ -51,6 +53,15 @@ let outsiderId: string;
 const VIEW = PERMISSIONS.LEDGER_VIEW;
 const POST = PERMISSIONS.LEDGER_POST;
 const REVERSE = PERMISSIONS.LEDGER_REVERSE;
+
+/**
+ * Spy on the transaction-local authorization seam so a test can revoke a
+ * grant after the pre-transaction refresh. The real guard is the default.
+ */
+vi.mock('../../src/lib/rbac/tx-access', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/lib/rbac/tx-access')>();
+  return { ...actual, assertTxAccess: vi.fn(actual.assertTxAccess) };
+});
 
 async function createRole(name: string, keys: readonly string[]): Promise<string> {
   const [role] = await db.insert(roles).values({ name }).returning();
@@ -224,6 +235,33 @@ describe('chart of accounts', () => {
 });
 
 describe('balanced posting', () => {
+  it('dates voucher numbers by the IST calendar day, not the UTC day', () => {
+    // 20:00 UTC is already 01:30 on the next day in IST (UTC+5:30).
+    expect(voucherNoFor(new Date('2026-12-07T20:00:00.000Z'))).toMatch(/^V-20261208-/);
+  });
+
+  it('re-checks the ledger.post grant from transaction-local rows before writing', async () => {
+    const cash = await insertAccount(karnataka, 'CASH');
+    const capital = await insertAccount(karnataka, 'CAPITAL', 'Share capital', 'equity');
+    vi.mocked(assertTxAccess).mockRejectedValueOnce(new ForbiddenError('revoked'));
+
+    await expect(
+      postEntries(
+        {
+          branchId: karnataka,
+          memo: 'Revoked grant',
+          actorId: posterId,
+          entries: [
+            { accountId: cash.id, direction: 'debit', paise: 100n },
+            { accountId: capital.id, direction: 'credit', paise: 100n },
+          ],
+        },
+        posterId,
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+    expect(await db.select().from(vouchers)).toHaveLength(0);
+  });
+
   it('posts equal debit and credit entries as exactly two entries in one audited voucher', async () => {
     const cash = await insertAccount(karnataka, 'CASH');
     const capital = await insertAccount(karnataka, 'CAPITAL', 'Share capital', 'equity');
@@ -451,7 +489,7 @@ describe('go-live gate on balance changes', () => {
 
     await expect(postEntries(balancedInput(karnataka, cash.id, capital.id), posterId)).rejects
       .toBeInstanceOf(RulesNotVerifiedError);
-    await verifyRules(actorId);
+    await verifyRules(actorId, karnataka);
     await expect(
       postEntries(balancedInput(karnataka, cash.id, capital.id), posterId),
     ).resolves.toMatchObject({ voucherId: expect.any(String) });
@@ -517,6 +555,16 @@ describe('reversals', () => {
     const [voucher] = await db.select().from(vouchers).where(eq(vouchers.id, voucherId));
     return { voucher: voucher!, voucherId };
   }
+
+  it('re-checks the ledger.reverse grant from transaction-local rows before writing', async () => {
+    const { voucherId } = await postedVoucher();
+    vi.mocked(assertTxAccess).mockRejectedValueOnce(new ForbiddenError('revoked'));
+
+    await expect(reverseVoucher(voucherId, 'Revoked grant', posterId)).rejects.toBeInstanceOf(
+      ForbiddenError,
+    );
+    expect(await db.select().from(vouchers)).toHaveLength(1);
+  });
 
   it('creates flipped entries and never mutates the original voucher or entries', async () => {
     const { voucher, voucherId } = await postedVoucher(7500n);

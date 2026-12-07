@@ -10,29 +10,26 @@ import {
   savingSchemes,
   savingTransactions,
   society,
-  users,
   vouchers,
   type Db,
   type User,
 } from '../../db';
 import { appendAudit } from '../audit';
-import { formatMemberNo } from '../ids';
+import { isUniqueViolation, uniqueViolationConstraint } from '../db/errors';
+import { formatAccountNo } from '../ids';
 import {
+  ensureLedgerAccountInTx,
   postEntriesInTx,
   reverseVoucherInTx,
   VoucherAlreadyReversedError,
 } from '../ledger/service';
 import { getMember, type Member } from '../members/service';
-import {
-  assertBranchAccess,
-  ForbiddenError,
-  hasPermission,
-  refreshAccess,
-  scopedBranches,
-} from '../rbac/guards';
+import { authorizeActor, scopedBranchIds } from '../rbac/authorize';
+import { assertBranchAccess, ForbiddenError } from '../rbac/guards';
 import { PERMISSIONS, type Permission } from '../rbac/permissions';
 import { assertTxAccess } from '../rbac/tx-access';
 import { assertRulesVerifiedInTx } from '../rules/gate';
+import { likePattern } from '../search';
 
 export type SavingScheme = typeof savingSchemes.$inferSelect;
 export type SavingAccount = typeof savingAccounts.$inferSelect;
@@ -40,6 +37,9 @@ export type SavingTransaction = typeof savingTransactions.$inferSelect;
 
 /** Matches the member and audit list page size. */
 export const SAVINGS_ACCOUNTS_PER_PAGE = 30;
+
+/** Page size for the account transaction history. */
+export const SAVINGS_TRANSACTIONS_PER_PAGE = 30;
 
 /** Page size for the branch-scoped member picker on the account form. */
 export const ELIGIBLE_MEMBERS_PER_PAGE = 30;
@@ -62,16 +62,19 @@ export const savingTransactionSchema = z.object({
   accountId: z.uuid(),
   paise: z.bigint().refine((value) => value > 0n, 'Amount must be a positive integer in paise'),
   memo: z.string().trim().max(500).optional(),
+  requestId: z.uuid().optional(),
 });
 export type SavingTransactionInput = z.input<typeof savingTransactionSchema>;
 
 /** Exact ledger codes seeded per branch; later branches are ensured on first post. */
 const CASH_CODE = 'CASH';
 const SAVINGS_LIABILITY_CODE = 'SAVINGS_LIABILITY';
-const POSTING_ACCOUNTS = [
-  { code: CASH_CODE, name: 'Cash', type: 'asset' },
-  { code: SAVINGS_LIABILITY_CODE, name: 'Member savings liability', type: 'liability' },
-] as const;
+const CASH_ACCOUNT = { code: CASH_CODE, name: 'Cash', type: 'asset' } as const;
+const SAVINGS_LIABILITY_ACCOUNT = {
+  code: SAVINGS_LIABILITY_CODE,
+  name: 'Member savings liability',
+  type: 'liability',
+} as const;
 
 export class InsufficientBalanceError extends Error {
   readonly balancePaise: bigint;
@@ -109,6 +112,14 @@ export class TransactionAlreadyReversedError extends Error {
   }
 }
 
+/** A correction row is terminal: reversing it would rewrite history again. */
+export class ReversalOfReversalError extends Error {
+  constructor(transactionId: string) {
+    super(`A correction row cannot be reversed: ${transactionId}`);
+    this.name = 'ReversalOfReversalError';
+  }
+}
+
 /** Code and rate rules shared by the schemes form and the service mutation. */
 export const schemeSchema = z.object({
   branchId: z.uuid(),
@@ -133,41 +144,6 @@ export class DuplicateSchemeCodeError extends Error {
     super(`Saving scheme code already exists in this branch: ${code}`);
     this.name = 'DuplicateSchemeCodeError';
   }
-}
-
-/** Drizzle wraps driver errors; a unique violation lives on `code` or a cause. */
-function isUniqueViolation(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) {
-    return false;
-  }
-  const violation = error as { code?: unknown; cause?: unknown };
-  return (
-    violation.code === '23505' ||
-    (violation.cause !== undefined && isUniqueViolation(violation.cause))
-  );
-}
-
-/** Reload the actor and its grants on every call; never trust browser identity. */
-async function authorizeActor(actorId: string, permission: Permission): Promise<User> {
-  const [actor] = await db
-    .select()
-    .from(users)
-    .where(and(eq(users.id, actorId), eq(users.isActive, true)))
-    .limit(1);
-  if (!actor) {
-    throw new ForbiddenError('Unknown or inactive actor');
-  }
-  await refreshAccess(actor);
-  if (!hasPermission(actor, permission)) {
-    throw new ForbiddenError(`Missing permission: ${permission}`);
-  }
-  return actor;
-}
-
-/** `undefined` means unrestricted (admin); an empty array sees nothing. */
-function scopedBranchIds(actor: User): string[] | undefined {
-  const scope = scopedBranches(actor);
-  return scope.includes('*') ? undefined : scope;
 }
 
 /**
@@ -274,7 +250,9 @@ async function nextAccountNo(
     .select({ accountNo: savingAccounts.accountNo })
     .from(savingAccounts)
     .where(eq(savingAccounts.branchId, branchId));
-  const prefix = `${branchCode}-`;
+  // Account numbers are `<branch>-SB-<sequence>`; only rows in that exact
+  // shape advance the sequence, so imported or legacy numbers never skew it.
+  const prefix = `${branchCode}-SB-`;
   let last = 0;
   for (const row of existing) {
     if (!row.accountNo.startsWith(prefix)) {
@@ -285,7 +263,7 @@ async function nextAccountNo(
       last = Math.max(last, Number(suffix));
     }
   }
-  return formatMemberNo(branchCode, last + 1);
+  return formatAccountNo(branchCode, last + 1);
 }
 
 /**
@@ -499,12 +477,6 @@ export async function assertSavingsBalancesReconciled(
   }
 }
 
-const LIKE_ESCAPE = /[\\%_]/g;
-
-function likePattern(search: string): string {
-  return `%${search.replace(LIKE_ESCAPE, '\\$&')}%`;
-}
-
 export type EligibleMember = { id: string; name: string; memberNo: string };
 
 /**
@@ -562,43 +534,41 @@ async function ensurePostingAccounts(
   tx: Db,
   branchId: string,
 ): Promise<{ cashId: string; liabilityId: string }> {
-  const ids = new Map<string, string>();
-  for (const spec of POSTING_ACCOUNTS) {
-    const where = and(eq(ledgerAccounts.branchId, branchId), eq(ledgerAccounts.code, spec.code));
-    let [account] = await tx
-      .select({ id: ledgerAccounts.id, isActive: ledgerAccounts.isActive })
-      .from(ledgerAccounts)
-      .where(where)
-      .limit(1);
-    if (!account) {
-      try {
-        [account] = await tx
-          .insert(ledgerAccounts)
-          .values({ branchId, ...spec })
-          .onConflictDoNothing()
-          .returning({ id: ledgerAccounts.id, isActive: ledgerAccounts.isActive });
-      } catch (error) {
-        if (!isUniqueViolation(error)) {
-          throw error;
-        }
-      }
-      if (!account) {
-        [account] = await tx
-          .select({ id: ledgerAccounts.id, isActive: ledgerAccounts.isActive })
-          .from(ledgerAccounts)
-          .where(where)
-          .limit(1);
-      }
-    }
-    if (!account) {
-      throw new Error(`Ledger account not found: ${spec.code}`);
-    }
-    if (!account.isActive) {
-      throw new Error(`Ledger account is inactive: ${spec.code}`);
-    }
-    ids.set(spec.code, account.id);
-  }
-  return { cashId: ids.get(CASH_CODE)!, liabilityId: ids.get(SAVINGS_LIABILITY_CODE)! };
+  const cash = await ensureLedgerAccountInTx(tx, branchId, CASH_ACCOUNT);
+  const liability = await ensureLedgerAccountInTx(tx, branchId, SAVINGS_LIABILITY_ACCOUNT);
+  return { cashId: cash.id, liabilityId: liability.id };
+}
+
+/**
+ * Find the already-committed row for a posting token, scoped to its account.
+ * Replays return the stored transaction id and the account's current balance,
+ * so a retried form submission never posts the same money twice.
+ */
+async function findReplay(
+  tx: Db,
+  accountId: string,
+  requestId: string,
+): Promise<{ transactionId: string; balancePaise: bigint } | null> {
+  const [row] = await tx
+    .select({ id: savingTransactions.id, balancePaise: savingAccounts.balancePaise })
+    .from(savingTransactions)
+    .innerJoin(savingAccounts, eq(savingAccounts.id, savingTransactions.accountId))
+    .where(
+      and(
+        eq(savingTransactions.accountId, accountId),
+        eq(savingTransactions.requestId, requestId),
+      ),
+    )
+    .limit(1);
+  return row ? { transactionId: row.id, balancePaise: row.balancePaise } : null;
+}
+
+/** Replay a posting token after a concurrent duplicate lost the unique race. */
+export async function replaySavingRequest(
+  accountId: string,
+  requestId: string,
+): Promise<{ transactionId: string; balancePaise: bigint } | null> {
+  return findReplay(db, accountId, requestId);
 }
 
 /**
@@ -611,131 +581,164 @@ async function moveMoney(
   actorId: string,
   type: MoneyMovement,
 ): Promise<{ transactionId: string; balancePaise: bigint }> {
+  // Parse before the transaction so the duplicate-key catch below can inspect
+  // the request token even when the insert never returned a row.
+  const data = savingTransactionSchema.parse(input);
   // Refresh grants before opening the transaction. PGlite runs queries from
   // the shared connection serially, so a cache refresh issued while the
   // transaction holds its advisory lock would deadlock against itself.
   const actor = await authorizeActor(actorId, PERMISSIONS.SAVINGS_TRANSACT);
 
-  return db.transaction(async (tx) => {
-    // Every binding validation lives inside the same transaction as the writes.
-    const data = savingTransactionSchema.parse(input);
-    const [account] = await tx
-      .select()
-      .from(savingAccounts)
-      .where(eq(savingAccounts.id, data.accountId))
-      .limit(1);
-    if (!account) {
-      throw new Error(`Saving account not found: ${data.accountId}`);
-    }
-
-    // The branch-aware go-live gate runs before any write in the transaction.
-    await assertRulesVerifiedInTx(tx, account.branchId);
-    // Re-authorize from the role_permissions/permissions and user_branches rows
-    // read through this transaction. The cache refreshed before the
-    // transaction is deliberately not trusted here: a grant or branch
-    // assignment revoked in that window must stop this posting.
-    await assertTxAccess(tx, actor.id, PERMISSIONS.SAVINGS_TRANSACT, account.branchId);
-
-    if (account.status !== 'active') {
-      throw new AccountClosedError(account.accountNo);
-    }
-    if (type === 'withdrawal' && account.balancePaise < data.paise) {
-      throw new InsufficientBalanceError(account.accountNo, account.balancePaise, data.paise);
-    }
-
-    const label = type === 'deposit' ? 'Deposit' : 'Withdrawal';
-    const memo = data.memo
-      ? `${label} ${account.accountNo}: ${data.memo}`.slice(0, 500)
-      : `${label} ${account.accountNo}`.slice(0, 500);
-    const { cashId, liabilityId } = await ensurePostingAccounts(tx, account.branchId);
-    const { voucherId } = await postEntriesInTx(tx, {
-      branchId: account.branchId,
-      memo,
-      actorId: actor.id,
-      entries: [
-        {
-          accountId: type === 'deposit' ? cashId : liabilityId,
-          direction: 'debit',
-          paise: data.paise,
-        },
-        {
-          accountId: type === 'deposit' ? liabilityId : cashId,
-          direction: 'credit',
-          paise: data.paise,
-        },
-      ],
-    });
-
-    const [transaction] = await tx
-      .insert(savingTransactions)
-      .values({
-        branchId: account.branchId,
-        accountId: account.id,
-        voucherId,
-        type,
-        paise: data.paise,
-        actorId: actor.id,
-      })
-      .returning();
-    if (!transaction) {
-      throw new Error('Saving transaction insert did not return a row');
-    }
-
-    // Re-check status at write time: the account read above is a snapshot and
-    // a close can land between that read and this UPDATE. A zero-row update
-    // rolls back the voucher, transaction row and audit written above.
-    const predicates = [eq(savingAccounts.id, account.id), eq(savingAccounts.status, 'active')];
-    if (type === 'withdrawal') {
-      predicates.push(gte(savingAccounts.balancePaise, data.paise));
-    }
-    const [updated] = await tx
-      .update(savingAccounts)
-      .set({
-        balancePaise:
-          type === 'deposit'
-            ? sql`${savingAccounts.balancePaise} + ${data.paise}`
-            : sql`${savingAccounts.balancePaise} - ${data.paise}`,
-        updatedAt: new Date(),
-      })
-      .where(and(...predicates))
-      .returning({ balancePaise: savingAccounts.balancePaise });
-    if (!updated) {
-      const [current] = await tx
-        .select({ status: savingAccounts.status, balancePaise: savingAccounts.balancePaise })
+  try {
+    return await db.transaction(async (tx) => {
+      // Every binding validation lives inside the same transaction as the writes.
+      const [account] = await tx
+        .select()
         .from(savingAccounts)
-        .where(eq(savingAccounts.id, account.id))
+        .where(eq(savingAccounts.id, data.accountId))
         .limit(1);
-      if (!current) {
-        throw new Error(`Saving account not found: ${account.id}`);
+      if (!account) {
+        throw new Error(`Saving account not found: ${data.accountId}`);
       }
-      if (current.status !== 'active') {
+
+      // Re-authorize from the role_permissions/permissions and user_branches
+      // rows read through this transaction. The cache refreshed before the
+      // transaction is deliberately not trusted here: a grant or branch
+      // assignment revoked in that window must stop this posting. This is a
+      // read, so it runs before the go-live gate.
+      await assertTxAccess(tx, actor.id, PERMISSIONS.SAVINGS_TRANSACT, account.branchId);
+
+      // The branch-aware go-live gate runs before any write in the transaction,
+      // including before the idempotent replay short-circuit below, so a retry
+      // can never be served while the gate is closed.
+      await assertRulesVerifiedInTx(tx, account.branchId);
+
+      // A retried submission returns the already-committed movement without
+      // writing another voucher, row, balance change or audit entry. The gate
+      // has already re-run for this branch above, so the replay only short-
+      // circuits the write path, never the authorization.
+      if (data.requestId) {
+        const replay = await findReplay(tx, account.id, data.requestId);
+        if (replay) {
+          return replay;
+        }
+      }
+
+      if (account.status !== 'active') {
         throw new AccountClosedError(account.accountNo);
       }
-      // A concurrent withdrawal took the balance between the read and update.
-      throw new InsufficientBalanceError(account.accountNo, current.balancePaise, data.paise);
-    }
+      if (type === 'withdrawal' && account.balancePaise < data.paise) {
+        throw new InsufficientBalanceError(account.accountNo, account.balancePaise, data.paise);
+      }
 
-    await appendAudit(
-      {
-        actorId: actor.id,
+      const label = type === 'deposit' ? 'Deposit' : 'Withdrawal';
+      const memo = data.memo
+        ? `${label} ${account.accountNo}: ${data.memo}`.slice(0, 500)
+        : `${label} ${account.accountNo}`.slice(0, 500);
+      const { cashId, liabilityId } = await ensurePostingAccounts(tx, account.branchId);
+      const { voucherId } = await postEntriesInTx(tx, {
         branchId: account.branchId,
-        action: `saving_transaction.${type}`,
-        entityType: 'saving_transaction',
-        entityId: transaction.id,
-        before: { balancePaise: account.balancePaise.toString() },
-        after: {
-          accountNo: account.accountNo,
-          type,
-          paise: data.paise.toString(),
-          balancePaise: updated.balancePaise.toString(),
-          voucherId,
-        },
-      },
-      tx,
-    );
+        memo,
+        actorId: actor.id,
+        entries: [
+          {
+            accountId: type === 'deposit' ? cashId : liabilityId,
+            direction: 'debit',
+            paise: data.paise,
+          },
+          {
+            accountId: type === 'deposit' ? liabilityId : cashId,
+            direction: 'credit',
+            paise: data.paise,
+          },
+        ],
+      });
 
-    return { transactionId: transaction.id, balancePaise: updated.balancePaise };
-  });
+      const [transaction] = await tx
+        .insert(savingTransactions)
+        .values({
+          branchId: account.branchId,
+          accountId: account.id,
+          voucherId,
+          type,
+          paise: data.paise,
+          actorId: actor.id,
+          requestId: data.requestId ?? null,
+        })
+        .returning();
+      if (!transaction) {
+        throw new Error('Saving transaction insert did not return a row');
+      }
+
+      // Re-check status at write time: the account read above is a snapshot and
+      // a close can land between that read and this UPDATE. A zero-row update
+      // rolls back the voucher, transaction row and audit written above.
+      const predicates = [eq(savingAccounts.id, account.id), eq(savingAccounts.status, 'active')];
+      if (type === 'withdrawal') {
+        predicates.push(gte(savingAccounts.balancePaise, data.paise));
+      }
+      const [updated] = await tx
+        .update(savingAccounts)
+        .set({
+          balancePaise:
+            type === 'deposit'
+              ? sql`${savingAccounts.balancePaise} + ${data.paise}`
+              : sql`${savingAccounts.balancePaise} - ${data.paise}`,
+          updatedAt: new Date(),
+        })
+        .where(and(...predicates))
+        .returning({ balancePaise: savingAccounts.balancePaise });
+      if (!updated) {
+        const [current] = await tx
+          .select({ status: savingAccounts.status, balancePaise: savingAccounts.balancePaise })
+          .from(savingAccounts)
+          .where(eq(savingAccounts.id, account.id))
+          .limit(1);
+        if (!current) {
+          throw new Error(`Saving account not found: ${account.id}`);
+        }
+        if (current.status !== 'active') {
+          throw new AccountClosedError(account.accountNo);
+        }
+        // A concurrent withdrawal took the balance between the read and update.
+        throw new InsufficientBalanceError(account.accountNo, current.balancePaise, data.paise);
+      }
+
+      await appendAudit(
+        {
+          actorId: actor.id,
+          branchId: account.branchId,
+          action: `saving_transaction.${type}`,
+          entityType: 'saving_transaction',
+          entityId: transaction.id,
+          before: { balancePaise: account.balancePaise.toString() },
+          after: {
+            accountNo: account.accountNo,
+            type,
+            paise: data.paise.toString(),
+            balancePaise: updated.balancePaise.toString(),
+            voucherId,
+          },
+        },
+        tx,
+      );
+
+      return { transactionId: transaction.id, balancePaise: updated.balancePaise };
+    });
+  } catch (error) {
+    // A concurrent duplicate lost the partial unique race. Its voucher, row,
+    // balance change and audit rolled back together; return the winner's row.
+    if (
+      data.requestId &&
+      uniqueViolationConstraint(error) === 'saving_transactions_account_request_unique'
+    ) {
+      const replay = await replaySavingRequest(data.accountId, data.requestId);
+      if (replay) {
+        return replay;
+      }
+    }
+    throw error;
+  }
 }
 
 /** Deposit cash into a member savings account in one atomic posting. */
@@ -767,31 +770,53 @@ function balanceEffect(transaction: SavingTransaction): bigint {
   return transaction.type === 'withdrawal' ? -transaction.paise : transaction.paise;
 }
 
+/** A transaction row plus its voucher memo, as shown in the account history. */
+export type SavingTransactionRow = SavingTransaction & { memo: string | null };
+
 /** Read-only, branch-scoped transaction history for one account, oldest first. */
 export async function listTransactions(
   accountId: string,
   actorId: string,
-): Promise<SavingTransaction[]> {
+  page = 1,
+): Promise<{ rows: SavingTransactionRow[]; total: number }> {
   // getAccount re-authorizes with savings.view and enforces branch scope.
-  await getAccount(accountId, actorId);
-  return db
-    .select()
+  const account = await getAccount(accountId, actorId);
+  const currentPage = Number.isInteger(page) && page > 0 ? page : 1;
+  const where = eq(savingTransactions.accountId, account.id);
+
+  const [{ value: total }] = await db
+    .select({ value: count() })
     .from(savingTransactions)
-    .where(eq(savingTransactions.accountId, accountId))
-    .orderBy(asc(savingTransactions.createdAt), asc(savingTransactions.id));
+    .where(where);
+  const rows = await db
+    .select({ transaction: savingTransactions, memo: vouchers.memo })
+    .from(savingTransactions)
+    .innerJoin(vouchers, eq(savingTransactions.voucherId, vouchers.id))
+    .where(where)
+    .orderBy(asc(savingTransactions.createdAt), asc(savingTransactions.id))
+    .limit(SAVINGS_TRANSACTIONS_PER_PAGE)
+    .offset((currentPage - 1) * SAVINGS_TRANSACTIONS_PER_PAGE);
+  return {
+    rows: rows.map(({ transaction, memo }) => ({ ...transaction, memo })),
+    total: Number(total),
+  };
 }
 
 /**
- * Original voucher id to the reversal transaction that cancels it. The detail
+ * Original voucher id to the reversal transaction and its reason. The detail
  * page uses this to label corrections and hide a second reverse action.
  */
 export async function listTransactionReversals(
   accountId: string,
   actorId: string,
-): Promise<Record<string, string>> {
+): Promise<Record<string, { id: string; reason: string }>> {
   const account = await getAccount(accountId, actorId);
   const rows = await db
-    .select({ originalVoucherId: vouchers.reversalOf, reversalId: savingTransactions.id })
+    .select({
+      originalVoucherId: vouchers.reversalOf,
+      reversalId: savingTransactions.id,
+      reason: savingTransactions.reason,
+    })
     .from(savingTransactions)
     .innerJoin(vouchers, eq(savingTransactions.voucherId, vouchers.id))
     .where(
@@ -801,7 +826,9 @@ export async function listTransactionReversals(
         isNotNull(vouchers.reversalOf),
       ),
     );
-  return Object.fromEntries(rows.map((row) => [row.originalVoucherId!, row.reversalId]));
+  return Object.fromEntries(
+    rows.map((row) => [row.originalVoucherId!, { id: row.reversalId, reason: row.reason ?? '' }]),
+  );
 }
 
 /**
@@ -828,6 +855,9 @@ export async function reverseSavingTransaction(
       .limit(1);
     if (!original) {
       throw new Error(`Saving transaction not found: ${transactionId}`);
+    }
+    if (original.type === 'reversal') {
+      throw new ReversalOfReversalError(original.id);
     }
     const [account] = await tx
       .select()
@@ -886,6 +916,7 @@ export async function reverseSavingTransaction(
         type: 'reversal',
         paise: reversalPaise,
         actorId: actor.id,
+        reason: validatedReason,
       })
       .returning();
     if (!reversal) {

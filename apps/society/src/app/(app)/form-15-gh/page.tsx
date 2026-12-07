@@ -19,7 +19,7 @@ import {
   listForm15Records,
   recordForm15,
 } from '../../../lib/holdings/service';
-import { listMembers } from '../../../lib/members/service';
+import { listMemberOptions } from '../../../lib/members/service';
 import { displayToPaise, formatPaise } from '../../../lib/money';
 import { assertPermission, hasPermission } from '../../../lib/rbac/guards';
 import { PERMISSIONS } from '../../../lib/rbac/permissions';
@@ -52,11 +52,11 @@ export default async function Form15Page({ searchParams }: PageProps) {
   const user = await assertPermission(PERMISSIONS.MEMBER_VIEW);
   const [rows, members] = await Promise.all([
     listForm15Records(user.id),
-    listMembers({ page: 1 }, user.id),
+    listMemberOptions(user.id),
   ]);
   const { created, error } = await searchParams;
   const canCreate = hasPermission(user, PERMISSIONS.MEMBER_CREATE);
-  const memberNames = new Map(members.rows.map((member) => [member.id, `${member.memberNo} — ${member.name}`]));
+  const memberNames = new Map(members.map((member) => [member.id, `${member.memberNo} — ${member.name}`]));
 
   async function createAction(formData: FormData) {
     'use server';
@@ -107,9 +107,9 @@ export default async function Form15Page({ searchParams }: PageProps) {
           <CardDescription>Amounts are entered in rupees and stored as integer paise.</CardDescription>
           <form action={createAction} className="mt-4 grid gap-4 sm:grid-cols-2">
             <FormField id="form15-member" label="Member" required>
-              <Select id="form15-member" name="memberId" required defaultValue="" disabled={members.rows.length === 0}>
+              <Select id="form15-member" name="memberId" required defaultValue="" disabled={members.length === 0}>
                 <option value="" disabled>Select a member</option>
-                {members.rows.map((member) => (
+                {members.map((member) => (
                   <option key={member.id} value={member.id}>{memberNames.get(member.id)}</option>
                 ))}
               </Select>
@@ -127,7 +127,7 @@ export default async function Form15Page({ searchParams }: PageProps) {
               <Input id="form15-amount" name="declaredAmount" inputMode="decimal" placeholder="0.00" />
             </FormField>
             <div className="sm:col-span-2">
-              <Button type="submit" disabled={members.rows.length === 0}>Record declaration</Button>
+              <Button type="submit" disabled={members.length === 0}>Record declaration</Button>
             </div>
           </form>
         </Card>

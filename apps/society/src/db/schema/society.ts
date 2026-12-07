@@ -11,6 +11,7 @@ import {
   uuid,
 } from 'drizzle-orm/pg-core';
 import { encryptedText } from './common';
+import { vouchers } from './ledger';
 
 export const society = pgTable('society', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -108,6 +109,7 @@ export const shareHoldings = pgTable('share_holdings', {
   shares: integer('shares').notNull(),
   faceValuePaise: bigint('face_value_paise', { mode: 'bigint' }).notNull(),
   amountPaise: bigint('amount_paise', { mode: 'bigint' }).notNull(),
+  voucherId: uuid('voucher_id').references(() => vouchers.id, { onDelete: 'restrict' }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 

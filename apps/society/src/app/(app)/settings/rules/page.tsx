@@ -8,15 +8,22 @@ import { Input } from '../../../../components/ui/input';
 import { Select } from '../../../../components/ui/select';
 import { requireUser } from '../../../../lib/auth/require-user';
 import { listBranches } from '../../../../lib/branches/service';
-import { assertPermission, ForbiddenError, hasPermission } from '../../../../lib/rbac/guards';
+import {
+  assertPermission,
+  ForbiddenError,
+  hasPermission,
+  scopedBranches,
+} from '../../../../lib/rbac/guards';
 import { PERMISSIONS } from '../../../../lib/rbac/permissions';
-import { getRules, rulesSchema, saveRules, verifyRules } from '../../../../lib/rules/gate';
+import { listRuleStatuses, rulesSchema, saveRules, verifyRules } from '../../../../lib/rules/gate';
 
 export const metadata: Metadata = { title: 'Financial rules' };
 
 type PageProps = {
   searchParams: Promise<{ error?: string; saved?: string }>;
 };
+
+type BranchOption = { id: string; code: string; name: string };
 
 function optionalNumber(value: FormDataEntryValue | null): number | undefined {
   const text = String(value ?? '').trim();
@@ -55,20 +62,28 @@ export default async function RulesPage({ searchParams }: PageProps) {
       `Missing permission: ${PERMISSIONS.RULES_CONFIGURE} or ${PERMISSIONS.RULES_VERIFY}`,
     );
   }
-  const [rules, params] = await Promise.all([getRules(), searchParams]);
-  let branches: Awaited<ReturnType<typeof listBranches>> = [];
-  if (canConfigure) {
-    try {
-      branches = await listBranches(user.id);
-    } catch (error) {
-      // Branch names are display-only here; a rules grant alone allows viewing.
-      if (!(error instanceof ForbiddenError)) {
-        throw error;
-      }
+
+  const scope = scopedBranches(user);
+  let branches: BranchOption[] = [];
+  try {
+    branches = (await listBranches(user.id)).map(({ id, code, name }) => ({ id, code, name }));
+  } catch (error) {
+    // Branch names are display-only here; a rules grant alone allows viewing.
+    if (!(error instanceof ForbiddenError)) {
+      throw error;
     }
   }
-  const verified = rules?.verifiedAt != null;
-  const branchNames = new Map(branches.map((branch) => [branch.id, branch.name]));
+  if (branches.length === 0 && !scope.includes('*')) {
+    // A verifier without branch.view still sees the branches assigned to it.
+    branches = scope.map((id) => ({ id, code: id, name: '' }));
+  }
+
+  const [statuses, params] = await Promise.all([
+    listRuleStatuses(branches.map((branch) => branch.id)),
+    searchParams,
+  ]);
+  const total = statuses.length;
+  const verified = statuses.filter((status) => status.verified).length;
   const message =
     params.error === 'invalid'
       ? 'Check the rates and charges. Basis points must be whole numbers from 0 to 10000; jsonb amounts must be digit strings, for example [{"tenorMonths":"12","rateBps":"650"}].'
@@ -104,11 +119,15 @@ export default async function RulesPage({ searchParams }: PageProps) {
     redirect('/settings/rules?saved=1');
   }
 
-  async function verifyAction() {
+  async function verifyAction(formData: FormData) {
     'use server';
     const actor = await assertPermission(PERMISSIONS.RULES_VERIFY);
+    const branchId = String(formData.get('branchId') ?? '').trim();
+    if (branchId === '') {
+      redirect('/settings/rules?error=verify');
+    }
     try {
-      await verifyRules(actor.id);
+      await verifyRules(actor.id, branchId);
     } catch {
       redirect('/settings/rules?error=verify');
     }
@@ -128,13 +147,13 @@ export default async function RulesPage({ searchParams }: PageProps) {
       <p
         role="status"
         className={`rounded-md border p-4 text-sm font-medium ${
-          verified
+          verified > 0
             ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
             : 'border-amber-300 bg-amber-50 text-amber-900'
         }`}
       >
-        {verified
-          ? 'Rules verified. Money movement is enabled only for this branch; saving rules disables it again.'
+        {verified > 0
+          ? `Rules verified for ${verified} of ${total} branch${total === 1 ? '' : 'es'}. Money movement is enabled only for those branches; saving rules disables it again.`
           : 'Money movement is disabled until the financial rules are configured and verified.'}
       </p>
 
@@ -144,171 +163,164 @@ export default async function RulesPage({ searchParams }: PageProps) {
         </p>
       ) : null}
 
-      <Card>
-        <CardTitle>Verification</CardTitle>
-        <CardDescription>
-          Every save invalidates verification. Verify again after each change to reopen money
-          movement.
-        </CardDescription>
-        <form action={verifyAction} className="mt-4">
-          <Button type="submit" disabled={!rules || !canVerify} className="text-base">
-            Verify rules
-          </Button>
-          {!canVerify ? (
-            <p className="mt-2 text-sm text-slate-600">
-              You need the rules.verify permission to verify rules.
-            </p>
-          ) : null}
-        </form>
-      </Card>
+      {branches.map((branch, index) => {
+        const status = statuses[index]!;
+        const config = status.config;
+        return (
+          <Card key={branch.id} data-testid={`rules-branch-${branch.code}`}>
+            <CardTitle>{branch.name ? `${branch.code} — ${branch.name}` : branch.code}</CardTitle>
+            <CardDescription>
+              {config
+                ? status.verified
+                  ? `Verified ${config.verifiedAt?.toLocaleString() ?? ''}.`
+                  : 'Saved but not verified.'
+                : 'No rules have been saved yet.'}
+            </CardDescription>
 
-      <Card>
-        <CardTitle>Current configuration</CardTitle>
-        <CardDescription>
-          {rules
-            ? verified
-              ? `Verified ${rules.verifiedAt?.toLocaleString() ?? ''}.`
-              : 'Saved but not verified.'
-            : 'No rules have been saved yet.'}
-        </CardDescription>
-        {rules ? (
-          <dl className="mt-4 grid gap-3 text-sm sm:grid-cols-2">
-            <div>
-              <dt className="font-medium text-slate-800">Branch</dt>
-              <dd className="text-slate-700">
-                {branchNames.get(rules.branchId) ?? rules.branchId}
-              </dd>
-            </div>
-            <div>
-              <dt className="font-medium text-slate-800">EMI method</dt>
-              <dd className="text-slate-700">{rules.emiMethod ?? 'Not set'}</dd>
-            </div>
-            <div>
-              <dt className="font-medium text-slate-800">Savings rate</dt>
-              <dd className="text-slate-700">{formatRate(rules.savingsRateBps)}</dd>
-            </div>
-            <div>
-              <dt className="font-medium text-slate-800">Recurring deposit rate</dt>
-              <dd className="text-slate-700">{formatRate(rules.rdRateBps)}</dd>
-            </div>
-            <div>
-              <dt className="font-medium text-slate-800">Penalty rate</dt>
-              <dd className="text-slate-700">{formatRate(rules.penaltyBps)}</dd>
-            </div>
-            <div>
-              <dt className="font-medium text-slate-800">Fixed deposit rates</dt>
-              <dd className="font-mono text-xs text-slate-700">
-                {jsonValue(rules.fdRatesBps) || 'Not set'}
-              </dd>
-            </div>
-            <div>
-              <dt className="font-medium text-slate-800">Charge schedule</dt>
-              <dd className="font-mono text-xs text-slate-700">
-                {jsonValue(rules.chargeSchedule) || 'Not set'}
-              </dd>
-            </div>
-          </dl>
-        ) : null}
-      </Card>
+            {config ? (
+              <dl className="mt-4 grid gap-3 text-sm sm:grid-cols-2">
+                <div>
+                  <dt className="font-medium text-slate-800">EMI method</dt>
+                  <dd className="text-slate-700">{config.emiMethod ?? 'Not set'}</dd>
+                </div>
+                <div>
+                  <dt className="font-medium text-slate-800">Savings rate</dt>
+                  <dd className="text-slate-700">{formatRate(config.savingsRateBps)}</dd>
+                </div>
+                <div>
+                  <dt className="font-medium text-slate-800">Recurring deposit rate</dt>
+                  <dd className="text-slate-700">{formatRate(config.rdRateBps)}</dd>
+                </div>
+                <div>
+                  <dt className="font-medium text-slate-800">Penalty rate</dt>
+                  <dd className="text-slate-700">{formatRate(config.penaltyBps)}</dd>
+                </div>
+                <div>
+                  <dt className="font-medium text-slate-800">Fixed deposit rates</dt>
+                  <dd className="font-mono text-xs text-slate-700">
+                    {jsonValue(config.fdRatesBps) || 'Not set'}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="font-medium text-slate-800">Charge schedule</dt>
+                  <dd className="font-mono text-xs text-slate-700">
+                    {jsonValue(config.chargeSchedule) || 'Not set'}
+                  </dd>
+                </div>
+              </dl>
+            ) : null}
 
-      {canConfigure && branches.length > 0 ? (
-        <Card>
-          <CardTitle>Configure rules</CardTitle>
-          <CardDescription>
-            Leave a field blank to keep it unset. Rates are basis points (10000 = 100%); fixed
-            deposit rates and charges are JSON arrays of digit strings.
-          </CardDescription>
-          <form action={saveAction} className="mt-4 grid gap-4 sm:grid-cols-2">
-            <FormField id="rules-branch" label="Branch" required>
-              <Select id="rules-branch" name="branchId" required defaultValue={rules?.branchId ?? branches[0]!.id}>
-                {branches.map((branch) => (
-                  <option key={branch.id} value={branch.id}>
-                    {branch.name}
-                  </option>
-                ))}
-              </Select>
-            </FormField>
-            <FormField id="rules-emi" label="EMI method">
-              <Select id="rules-emi" name="emiMethod" defaultValue={rules?.emiMethod ?? ''}>
-                <option value="">Not set</option>
-                <option value="reducing">Reducing balance</option>
-                <option value="flat">Flat</option>
-              </Select>
-            </FormField>
-            <FormField id="rules-savings" label="Savings rate (bps)" hint="0 to 10000">
-              <Input
-                id="rules-savings"
-                name="savingsRateBps"
-                type="number"
-                min={0}
-                max={10000}
-                step={1}
-                inputMode="numeric"
-                defaultValue={rules?.savingsRateBps ?? ''}
-              />
-            </FormField>
-            <FormField id="rules-rd" label="Recurring deposit rate (bps)" hint="0 to 10000">
-              <Input
-                id="rules-rd"
-                name="rdRateBps"
-                type="number"
-                min={0}
-                max={10000}
-                step={1}
-                inputMode="numeric"
-                defaultValue={rules?.rdRateBps ?? ''}
-              />
-            </FormField>
-            <FormField id="rules-penalty" label="Penalty rate (bps)" hint="0 to 10000">
-              <Input
-                id="rules-penalty"
-                name="penaltyBps"
-                type="number"
-                min={0}
-                max={10000}
-                step={1}
-                inputMode="numeric"
-                defaultValue={rules?.penaltyBps ?? ''}
-              />
-            </FormField>
-            <div className="sm:col-span-2">
-              <FormField
-                id="rules-fd"
-                label="Fixed deposit rates (JSON)"
-                hint='For example: [{"tenorMonths":"12","rateBps":"650"}]'
-              >
-                <textarea
-                  id="rules-fd"
-                  name="fdRatesBps"
-                  rows={3}
-                  aria-describedby="rules-fd-hint"
-                  className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900"
-                  defaultValue={jsonValue(rules?.fdRatesBps)}
-                />
-              </FormField>
-            </div>
-            <div className="sm:col-span-2">
-              <FormField
-                id="rules-charges"
-                label="Charge schedule (JSON)"
-                hint='For example: [{"code":"LATE_FEE","paise":"500"}]'
-              >
-                <textarea
-                  id="rules-charges"
-                  name="chargeSchedule"
-                  rows={3}
-                  aria-describedby="rules-charges-hint"
-                  className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900"
-                  defaultValue={jsonValue(rules?.chargeSchedule)}
-                />
-              </FormField>
-            </div>
-            <div className="sm:col-span-2">
-              <Button type="submit">Save rules</Button>
-            </div>
-          </form>
-        </Card>
-      ) : null}
+            {canVerify ? (
+              <form action={verifyAction} className="mt-4">
+                <input type="hidden" name="branchId" value={branch.id} />
+                <Button type="submit" disabled={!config} className="text-base">
+                  Verify {branch.code} rules
+                </Button>
+              </form>
+            ) : null}
+
+            {canConfigure ? (
+              <form action={saveAction} className="mt-4 grid gap-4 sm:grid-cols-2">
+                <input type="hidden" name="branchId" value={branch.id} />
+                <FormField id={`rules-${branch.id}-emi`} label="EMI method">
+                  <Select
+                    id={`rules-${branch.id}-emi`}
+                    name="emiMethod"
+                    defaultValue={config?.emiMethod ?? ''}
+                  >
+                    <option value="">Not set</option>
+                    <option value="reducing">Reducing balance</option>
+                    <option value="flat">Flat</option>
+                  </Select>
+                </FormField>
+                <FormField
+                  id={`rules-${branch.id}-savings`}
+                  label="Savings rate (bps)"
+                  hint="0 to 10000"
+                >
+                  <Input
+                    id={`rules-${branch.id}-savings`}
+                    name="savingsRateBps"
+                    type="number"
+                    min={0}
+                    max={10000}
+                    step={1}
+                    inputMode="numeric"
+                    defaultValue={config?.savingsRateBps ?? ''}
+                  />
+                </FormField>
+                <FormField
+                  id={`rules-${branch.id}-rd`}
+                  label="Recurring deposit rate (bps)"
+                  hint="0 to 10000"
+                >
+                  <Input
+                    id={`rules-${branch.id}-rd`}
+                    name="rdRateBps"
+                    type="number"
+                    min={0}
+                    max={10000}
+                    step={1}
+                    inputMode="numeric"
+                    defaultValue={config?.rdRateBps ?? ''}
+                  />
+                </FormField>
+                <FormField
+                  id={`rules-${branch.id}-penalty`}
+                  label="Penalty rate (bps)"
+                  hint="0 to 10000"
+                >
+                  <Input
+                    id={`rules-${branch.id}-penalty`}
+                    name="penaltyBps"
+                    type="number"
+                    min={0}
+                    max={10000}
+                    step={1}
+                    inputMode="numeric"
+                    defaultValue={config?.penaltyBps ?? ''}
+                  />
+                </FormField>
+                <div className="sm:col-span-2">
+                  <FormField
+                    id={`rules-${branch.id}-fd`}
+                    label="Fixed deposit rates (JSON)"
+                    hint='For example: [{"tenorMonths":"12","rateBps":"650"}]'
+                  >
+                    <textarea
+                      id={`rules-${branch.id}-fd`}
+                      name="fdRatesBps"
+                      rows={3}
+                      aria-describedby={`rules-${branch.id}-fd-hint`}
+                      className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900"
+                      defaultValue={jsonValue(config?.fdRatesBps)}
+                    />
+                  </FormField>
+                </div>
+                <div className="sm:col-span-2">
+                  <FormField
+                    id={`rules-${branch.id}-charges`}
+                    label="Charge schedule (JSON)"
+                    hint='For example: [{"code":"LATE_FEE","paise":"500"}]'
+                  >
+                    <textarea
+                      id={`rules-${branch.id}-charges`}
+                      name="chargeSchedule"
+                      rows={3}
+                      aria-describedby={`rules-${branch.id}-charges-hint`}
+                      className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900"
+                      defaultValue={jsonValue(config?.chargeSchedule)}
+                    />
+                  </FormField>
+                </div>
+                <div className="sm:col-span-2">
+                  <Button type="submit">Save {branch.code} rules</Button>
+                </div>
+              </form>
+            ) : null}
+          </Card>
+        );
+      })}
     </div>
   );
 }

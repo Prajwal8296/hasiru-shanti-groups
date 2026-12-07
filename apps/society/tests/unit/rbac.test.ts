@@ -128,6 +128,7 @@ describe('permission catalog', () => {
       'savings.open',
       'savings.transact',
       'savings.reverse',
+      'kyc.view',
     ]);
     expect(ALL_PERMISSIONS).toHaveLength(Object.values(PERMISSIONS).length);
   });
@@ -173,6 +174,16 @@ describe('savings permission defaults', () => {
   });
 });
 
+describe('kyc permission defaults', () => {
+  it('grants full KYC access to admin, manager and accountant only', () => {
+    expect(DEFAULT_ROLE_PERMISSIONS.admin).toContain(PERMISSIONS.KYC_VIEW);
+    expect(DEFAULT_ROLE_PERMISSIONS.manager).toContain(PERMISSIONS.KYC_VIEW);
+    expect(DEFAULT_ROLE_PERMISSIONS.accountant).toContain(PERMISSIONS.KYC_VIEW);
+    expect(DEFAULT_ROLE_PERMISSIONS.collector).not.toContain(PERMISSIONS.KYC_VIEW);
+    expect(DEFAULT_ROLE_PERMISSIONS.viewer).not.toContain(PERMISSIONS.KYC_VIEW);
+  });
+});
+
 describe('hasPermission', () => {
   it('grants a viewer member.view but not member.create from rolePermissions', async () => {
     const { roleId, user } = await createUserWithRole('viewer');
@@ -203,6 +214,9 @@ describe('hasPermission', () => {
   it('falls back to a least-privilege default matrix for roles with no explicit rows', async () => {
     const admin = await createUserWithRole('admin');
     const viewer = await createUserWithRole('viewer');
+    // Migration 0007 seeds the kyc.view catalog row on every fresh database.
+    // The bootstrap fallback only applies while the catalog is truly empty.
+    await db.delete(permissions);
     await refreshAccess(admin.user);
     await refreshAccess(viewer.user);
 
@@ -357,6 +371,9 @@ describe('transaction-local authorization', () => {
     const { user } = await createUserWithRole('collector');
     const branchId = await createBranch('KA');
     await db.insert(userBranches).values({ userId: user.id, branchId });
+    // Migration 0007 seeds the kyc.view catalog row; clear it to exercise the
+    // never-configured bootstrap path.
+    await db.delete(permissions);
 
     await expect(
       assertTxAccess(db, user.id, PERMISSIONS.SAVINGS_TRANSACT, branchId),

@@ -4,20 +4,15 @@ import {
   db,
   groups,
   members,
-  users,
   type Db,
   type User,
 } from '../../db';
 import { appendAudit } from '../audit';
 import { formatMemberNo } from '../ids';
-import {
-  assertBranchAccess,
-  ForbiddenError,
-  hasPermission,
-  refreshAccess,
-  scopedBranches,
-} from '../rbac/guards';
+import { authorizeActor, scopedBranchIds } from '../rbac/authorize';
+import { assertBranchAccess, ForbiddenError } from '../rbac/guards';
 import { PERMISSIONS, type Permission } from '../rbac/permissions';
+import { likePattern } from '../search';
 import {
   createMemberSchema,
   updateMemberSchema,
@@ -41,33 +36,6 @@ export class DuplicateMemberNoError extends Error {
     super(`Member number already exists: ${memberNo}`);
     this.name = 'DuplicateMemberNoError';
   }
-}
-
-/**
- * Reload the actor from the database on every call. The actor id comes from a
- * caller, so a browser-supplied identity cannot inherit a cached privilege or
- * a stale branch scope.
- */
-async function authorizeActor(actorId: string, permission: Permission): Promise<User> {
-  const [actor] = await db
-    .select()
-    .from(users)
-    .where(and(eq(users.id, actorId), eq(users.isActive, true)))
-    .limit(1);
-  if (!actor) {
-    throw new ForbiddenError('Unknown or inactive actor');
-  }
-  await refreshAccess(actor);
-  if (!hasPermission(actor, permission)) {
-    throw new ForbiddenError(`Missing permission: ${permission}`);
-  }
-  return actor;
-}
-
-/** `undefined` means unrestricted (admin); an empty array sees nothing. */
-function scopedBranchIds(actor: User): string[] | undefined {
-  const scope = scopedBranches(actor);
-  return scope.includes('*') ? undefined : scope;
 }
 
 async function assertBranchExists(
@@ -146,12 +114,6 @@ function auditSnapshot(member: Member) {
   };
 }
 
-const LIKE_ESCAPE = /[\\%_]/g;
-
-function likePattern(search: string): string {
-  return `%${search.replace(LIKE_ESCAPE, '\\$&')}%`;
-}
-
 export type ListMembersQuery = {
   search?: string;
   branchId?: string;
@@ -202,6 +164,27 @@ export async function listMembers(
     .limit(MEMBERS_PER_PAGE)
     .offset((page - 1) * MEMBERS_PER_PAGE);
   return { rows, total: Number(total) };
+}
+
+/**
+ * Every member in the actor's branch scope, trimmed to what a picker needs.
+ * Unlike `listMembers` this is deliberately unpaginated: a select input that
+ * silently stops at the first page makes members past it unselectable. Callers
+ * render it as a dropdown, so the payload stays to id, member number and name.
+ */
+export async function listMemberOptions(
+  actorId: string,
+): Promise<{ id: string; memberNo: string; name: string }[]> {
+  const actor = await authorizeActor(actorId, PERMISSIONS.MEMBER_VIEW);
+  const scope = scopedBranchIds(actor);
+  if (scope && scope.length === 0) {
+    return [];
+  }
+  return db
+    .select({ id: members.id, memberNo: members.memberNo, name: members.name })
+    .from(members)
+    .where(scope ? inArray(members.branchId, scope) : undefined)
+    .orderBy(asc(members.memberNo));
 }
 
 /** Read one member, refusing records in branches outside the actor's scope. */

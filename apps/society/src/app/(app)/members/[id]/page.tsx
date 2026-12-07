@@ -1,7 +1,8 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Card, CardDescription, CardTitle } from '../../../../components/ui/card';
-import { decryptPiiWithAudit } from '../../../../lib/audit';
+import { decryptPii, decryptPiiWithAudit } from '../../../../lib/audit';
+import { maskIdentifier } from '../../../../lib/pii';
 import {
   getMember,
   listMemberBranches,
@@ -19,6 +20,7 @@ type PageProps = {
 
 export default async function MemberDetailPage({ params, searchParams }: PageProps) {
   const user = await assertPermission(PERMISSIONS.MEMBER_VIEW);
+  const canViewKyc = hasPermission(user, PERMISSIONS.KYC_VIEW);
   const { id } = await params;
   const { created, updated } = await searchParams;
   const member = await getMember(id, user.id);
@@ -31,25 +33,31 @@ export default async function MemberDetailPage({ params, searchParams }: PagePro
 
   // Only this audited path returns plaintext KYC; plain Drizzle reads keep the
   // ciphertext so list and edit screens never leak an unlogged identifier.
+  // Without kyc.view the value is decrypted only to mask it, so no full
+  // identifier is shown and no decrypt audit row is warranted.
   const aadhaarOrGst = member.aadhaarOrGst
-    ? await decryptPiiWithAudit({
-        value: member.aadhaarOrGst,
-        actorId: user.id,
-        branchId: member.branchId,
-        entityType: 'member',
-        entityId: member.id,
-        field: 'aadhaarOrGst',
-      })
+    ? canViewKyc
+      ? await decryptPiiWithAudit({
+          value: member.aadhaarOrGst,
+          actorId: user.id,
+          branchId: member.branchId,
+          entityType: 'member',
+          entityId: member.id,
+          field: 'aadhaarOrGst',
+        })
+      : maskIdentifier(decryptPii(member.aadhaarOrGst))
     : null;
   const pan = member.pan
-    ? await decryptPiiWithAudit({
-        value: member.pan,
-        actorId: user.id,
-        branchId: member.branchId,
-        entityType: 'member',
-        entityId: member.id,
-        field: 'pan',
-      })
+    ? canViewKyc
+      ? await decryptPiiWithAudit({
+          value: member.pan,
+          actorId: user.id,
+          branchId: member.branchId,
+          entityType: 'member',
+          entityId: member.id,
+          field: 'pan',
+        })
+      : maskIdentifier(decryptPii(member.pan))
     : null;
 
   const details: { label: string; value: string }[] = [
@@ -96,7 +104,9 @@ export default async function MemberDetailPage({ params, searchParams }: PagePro
       <Card>
         <CardTitle>Member record</CardTitle>
         <CardDescription>
-          KYC identifiers were decrypted and logged against your account.
+          {canViewKyc
+            ? 'KYC identifiers were decrypted and logged against your account.'
+            : 'Full Aadhaar/PAN require the kyc.view permission; only the last four digits are shown.'}
         </CardDescription>
         <dl className="mt-4 grid gap-x-8 gap-y-4 sm:grid-cols-2">
           {details.map((detail) => (

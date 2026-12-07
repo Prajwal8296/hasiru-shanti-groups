@@ -1,5 +1,6 @@
 import { and, eq, inArray } from 'drizzle-orm';
 import { hashPassword, verifyPassword } from '../lib/auth/password';
+import { revokeUserSessions } from '../lib/auth/sessions';
 import { formatMemberNo } from '../lib/ids';
 import { ALL_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS } from '../lib/rbac/permissions';
 import { getDb, type Db } from './client';
@@ -53,16 +54,17 @@ async function seedPermissionMatrix(db: Db): Promise<void> {
 }
 
 /**
- * Idempotently create the two savings posting accounts for every branch.
- * The codes are fixed because later savings services resolve them by
+ * Idempotently create the fixed posting accounts for every branch. The codes
+ * are fixed because the savings and holdings services resolve them by
  * `(branchId, code)`; the unique (branch_id, code) index makes re-seeding safe.
  */
-async function seedSavingsLedgerAccounts(db: Db): Promise<void> {
+async function seedLedgerAccounts(db: Db): Promise<void> {
   const allBranches = await db.select({ id: branches.id }).from(branches);
   for (const branch of allBranches) {
     for (const account of [
       { code: 'CASH', name: 'Cash', type: 'asset' },
       { code: 'SAVINGS_LIABILITY', name: 'Member savings liability', type: 'liability' },
+      { code: 'SHARE_CAPITAL', name: 'Member share capital', type: 'equity' },
     ]) {
       await db
         .insert(ledgerAccounts)
@@ -170,7 +172,7 @@ export async function seed(
       .onConflictDoNothing();
   }
 
-  await seedSavingsLedgerAccounts(db);
+  await seedLedgerAccounts(db);
 }
 
 /**
@@ -183,14 +185,17 @@ export async function changeUserPassword(
   db: Db = getDb(),
 ): Promise<void> {
   const passwordHash = await hashPassword(password);
-  const updated = await db
-    .update(users)
-    .set({ passwordHash, updatedAt: new Date() })
-    .where(eq(users.email, email.trim().toLowerCase()))
-    .returning({ id: users.id });
-  if (updated.length === 0) {
-    throw new Error(`User not found: ${email}`);
-  }
+  await db.transaction(async (tx) => {
+    const updated = await tx
+      .update(users)
+      .set({ passwordHash, updatedAt: new Date() })
+      .where(eq(users.email, email.trim().toLowerCase()))
+      .returning({ id: users.id });
+    if (updated.length === 0) {
+      throw new Error(`User not found: ${email}`);
+    }
+    await revokeUserSessions(updated[0]!.id, tx);
+  });
 }
 
 /** Verify a stored password for the bootstrap CLI/tests. */
