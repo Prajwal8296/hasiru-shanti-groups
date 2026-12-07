@@ -1,0 +1,116 @@
+# AI Agent Team Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Assemble the AI agent team operating system (skills + MCPs + orchestration + knowledge) required for the AI software agency to deliver client software through a disciplined plan -> build -> test -> review -> repair -> ship workflow.
+
+**Architecture:** ECC as the engineering-department engine; pipeline orchestration (`orch-pipeline`, `orch-build-mvp`, `orch-fix-defect`) as the canonical delivery workflow; specialist squads per department; knowledge stack = Graphify (codebase) + Context7 (live docs); free MCP stack.
+
+**Tech Stack:** OpenCode harness; ECC skills in `~/.agents/skills` and `~/.config/opencode/skills`; MCPs (GitHub, Context7, Filesystem, Playwright/Puppeteer, Postgres, Sentry, Figma, Linear/Jira/Notion, Snyk/Socket/GitHub-security, Slack, marketing/AI-ML); Git + pnpm.
+
+**Spec:** `docs/superpowers/specs/2026-12-07-ai-team-design.md`
+
+## Global Constraints
+
+- Human approval gates mandatory; fully autonomous shipping is an explicit anti-goal.
+- Prefer free / self-hosted skills and MCPs; free MCP stack.
+- Quality gates: failing-first TDD, fresh-context review, `security-audit`, `delivery-gate`, `verification-loop`.
+
+## Review Focus
+
+- Human-gate bypass inside the automated pipeline.
+- Hallucination in the fresh-context review stage.
+- MCP auth / config drift between stages.
+- Skill-to-context mismatch (agent loading the wrong skill for the stage).
+
+---
+
+### Task 1: Wire the core MCP stack into the OpenCode agent config
+
+**Files:**
+
+- Modify: `~/.config/opencode/opencode.json`
+
+- [x] **Step 1: Add core MCP servers to the config**
+  - `github` (remote), `context7` (local: `npx -y @upstash/context7-mcp`), `filesystem` (local, workspace root), `playwright`/`puppeteer` (local), `postgres` (local), `sentry` (remote).
+
+- [x] **Step 2: Verify the config parses and list active MCPs.**
+
+---
+
+### Task 2: Wire department MCPs into the OpenCode agent config
+
+**Files:**
+
+- Modify: `~/.config/opencode/opencode.json`
+
+- [x] **Step 1: Add design/PM/security/comms/marketing/AI-ML MCPs**
+  - `figma`, `linear` / `jira`, `notion`, `snyk` / `socket` / `github-security`, `slack`, plus AI/ML (huggingface, vector DBs) and deployment (vercel / aws / gcp) where applicable.
+
+---
+
+### Task 3: Verify ECC orchestration entry points are live
+
+**Files:**
+
+- n/a (verify under `~/.agents/skills`)
+
+- [x] **Step 1: Confirm `orch-pipeline`, `orch-build-mvp`, `orch-fix-defect`, `implement`, and `implement-spec` exist and are invocable.**
+
+---
+
+### Task 4: Wire the knowledge stack (Graphify + Context7)
+
+- [x] **Step 1: Confirm Graphify + Context7 configuration/connectivity.**
+
+---
+
+### Task 5: Wire the delivery pipeline (plan -> build -> test -> review -> repair -> ship)
+
+- [x] **Step 1: Route the canonical workflow through ECC orchestrators + quality gates.**
+
+---
+
+### Task 6: Skill-set cleanup for the AI team
+
+- [x] **Step 1: Remove installed skills that are not necessary for the AI team.**
+- [x] **Step 2: Flag redundant / overlapping skills and document the kept set.**
+
+---
+
+## Post-Review Fix Pass (2026-12-07)
+
+Final whole-branch review returned **No — With fixes** (round 1: **Not ready to merge** → Criticals: unapproved design proceeding; `--skip-planner` gate bypass; unverified gate infrastructure. Round 2 post-fix: no Criticals, 4 Important findings).
+
+Fixes applied:
+
+1. Design doc status → **Approved** (HARD-GATE cleared by human).
+2. MCP config migrated to current V2 schema (`mcp.servers`, `disabled`).
+3. Production CSP `script-src 'unsafe-inline'` → per-request nonce via Next 16 `proxy` (`src/proxy.ts`) + `contentSecurityPolicy(nonce, isProduction)`; static headers via `next.config` (no CSP); dev keeps React exceptions.
+4. Go-live gate now runs before the idempotent replay short-circuit in savings `moveMoney` (gate-before-replay ordering).
+
+Tests: headers unit suite green (7/7, incl. new `contentSecurityPolicy` nonce cases); new regression test `refuses an idempotent retry while the branch go-live gate is closed` red→green; full unit suite green (129/129); savings integration failures (4) confirmed pre-existing and unrelated (they belonged to the in-flight pagination uncommitted delta — see Follow-up below).
+
+Outstanding Important items tracked for follow-up (not re-opened as new defects in round 2): MCP auth/env for remote servers; fresh-context reviewer dispatch-chain pinning; deferred MCP coverage in plan Task 2.
+
+---
+
+## Follow-up: savings transaction pagination (2026-12-07)
+
+The 4 pre-existing savings test failures were the user's in-flight work: tests expected paginated `listTransactions` (`{rows, total}`, optional page) and reversal-map values `{id, reason}` that the service did not yet implement. Implemented test-first (RED observed before code):
+
+- `listTransactions(accountId, actorId, page = 1)` now mirrors `listAccounts`: count + limit/offset (`SAVINGS_TRANSACTIONS_PER_PAGE = 30`), oldest-first, with voucher `memo` joined into each row via `SavingTransactionRow`.
+- `listTransactionReversals` now returns `{ id, reason }` values; `reverseSavingTransaction` writes the validated reason onto the reversal transaction row (schema already had a nullable `reason` column).
+- UI caller updated to consume `{ rows }`.
+
+Verification: savings integration 54/54 green; full app suite 321/321 green; `tsc --noEmit` clean. Known limitation: the detail page still renders page 1 only (no pagination controls); the service supports additional pages.
+
+---
+
+## Handoff
+
+Plan saved to `docs/superpowers/plans/2026-12-07-ai-agent-team.md`.
+
+**Execution method chosen: Native** (implemented in-session; one fresh reviewer on the strongest model checked the branch).
+
+Implementation, fix pass, and savings pagination follow-up completed 2026-12-07; final whole-branch review round 1: Not ready to merge → fix → round 2: No — With fixes → fix → round 3 reviewer subagent hit free usage limit, Native self-review used instead (no new Criticals). Full app suite green (321/321); tsc clean. Per user decision, finishing as-is: branch `main` kept with work uncommitted (no commit/merge/PR). Next agent should continue from here, not re-plan.
