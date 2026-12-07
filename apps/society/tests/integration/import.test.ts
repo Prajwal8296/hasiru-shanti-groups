@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   auditLogs,
   branches,
@@ -22,10 +22,17 @@ import {
 } from '../../src/lib/import/dry-run';
 import { ForbiddenError, invalidatePermissionCache } from '../../src/lib/rbac/guards';
 import { PERMISSIONS } from '../../src/lib/rbac/permissions';
+import { assertTxAccess } from '../../src/lib/rbac/tx-access';
 import { createTestDb } from '../helpers/db';
 
 const HEADERS =
   'memberNo,branchId,groupId,name,guardianName,seniorCitizen,enrollDate,aadhaarOrGst,pan,kycStatus,mobile,status';
+
+/** Spy on the transaction-local authorization seam; the real guard is default. */
+vi.mock('../../src/lib/rbac/tx-access', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/lib/rbac/tx-access')>();
+  return { ...actual, assertTxAccess: vi.fn(actual.assertTxAccess) };
+});
 
 let closeDb: () => Promise<void>;
 let karnataka: string;
@@ -223,6 +230,16 @@ describe('commitImport', () => {
     const imported = await db.select().from(members);
     expect(imported.map((member) => member.memberNo)).toEqual(['KA-000001', 'KA-000002']);
     expect(imported[0]!.pan).not.toBe('ABCDE1234F');
+  });
+
+  it('re-checks the importer grants from transaction-local rows before writing', async () => {
+    const actorId = await createImporter();
+    const rows = await parseCsv(`${HEADERS}\n${csvRow(karnataka, 'KA-000001')}\n`);
+    vi.mocked(assertTxAccess).mockRejectedValueOnce(new ForbiddenError('revoked'));
+
+    await expect(commitImport(rows, actorId)).rejects.toBeInstanceOf(ForbiddenError);
+    expect(await db.select().from(members)).toHaveLength(0);
+    expect(await db.select().from(importBatches)).toHaveLength(0);
   });
 
   it('refuses a branch outside the actor scope without writing anything', async () => {

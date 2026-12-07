@@ -10,6 +10,7 @@ import {
   refreshAccess,
 } from '../rbac/guards';
 import { PERMISSIONS } from '../rbac/permissions';
+import { assertTxAccess } from '../rbac/tx-access';
 
 export type ImportRow = Record<string, string>;
 export type ImportError = { row: number; field: string; message: string };
@@ -162,6 +163,10 @@ export async function commitImport(
   const branchId = cell(rows[0]!, 'branchId');
 
   return db.transaction(async (tx: Db) => {
+    // Re-read both grants through the transaction: a revocation between the
+    // refresh above and this batch must still stop every row.
+    await assertTxAccess(tx, actor.id, PERMISSIONS.IMPORT_RUN, branchId);
+    await assertTxAccess(tx, actor.id, PERMISSIONS.MEMBER_CREATE, branchId);
     let imported = 0;
     for (const row of rows) {
       // Join the batch transaction: the member, its audit entry and the batch
