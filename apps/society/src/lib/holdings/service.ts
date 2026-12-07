@@ -325,6 +325,16 @@ export async function issueShareCertificate(
   const actor = await authorizeActor(actorId, PERMISSIONS.MEMBER_CREATE);
 
   return db.transaction(async (tx) => {
+    // Lock the member row first: two concurrent issuances would otherwise both
+    // read the same available shares and each pass the check below.
+    const [locked] = await tx
+      .select({ id: members.id })
+      .from(members)
+      .where(eq(members.id, member.id))
+      .for('update');
+    if (!locked) {
+      throw new Error(`Member not found: ${member.id}`);
+    }
     const available = await memberShareBalanceInTx(tx, member.id);
     if (data.shares > available) {
       throw new InsufficientSharesError(member.id, available, data.shares);
