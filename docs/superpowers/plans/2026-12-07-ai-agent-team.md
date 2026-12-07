@@ -114,8 +114,9 @@ Verification: savings integration 54/54 green; full app suite 321/321 green; `ts
 - MCP endpoints corrected in `~/.config/opencode/opencode.json`: Linear `/sse` → `/mcp`; Snyk remote → local `npx -y snyk@latest mcp -t stdio` (Snyk has no hosted remote server).
 - MCP auth completed 2026-12-07 via `opencode mcp auth` flows (links opened in browser tabs): figma, linear, notion, sentry, slack — all ✓ connected. Slack required the pre-registered client from Slack's docs plus `callback_port: 3118` and `redirect_uri: http://localhost:3118/callback` (127.0.0.1 was rejected as a redirect mismatch).
 - Snyk authenticated with `npx -y snyk@latest auth`; the local MCP server needed `protocol: "legacy"` to skip OpenCode's 2026-07-28 probe, which timed out. Snyk ✓ connected.
-- GitHub's Copilot MCP auth server supports neither CIMD nor DCR; config now uses GitHub-documented header auth (`oauth: false`, `Authorization: Bearer {env:GITHUB_PAT}`). Awaiting the human to export `GITHUB_PAT` in OpenCode's environment and restart the service — currently the empty header yields HTTP 400.
-- Final `opencode mcp list`: ✓ context7, figma, filesystem, linear, notion, playwright, postgres, sentry, slack, snyk; ✗ github (PAT pending). No secrets stored in config.
+- GitHub's Copilot MCP auth server supports neither CIMD nor DCR; config uses GitHub-documented header auth (`oauth: false`, `Authorization: Bearer {env:GITHUB_PAT}`). The token was supplied via `opencode service set env GITHUB_PAT` and the service restarted.
+- Final `opencode mcp list`: ✓ all 11 servers connected — context7, figma, filesystem, github, linear, notion, playwright, postgres, sentry, slack, snyk. No secrets are stored in the repo or config file.
+- Security follow-up: the GitHub PAT was pasted into the chat before it was set; it must be revoked and rotated, then re-set locally with hidden input (`read -s GITHUB_PAT`).
 
 ---
 
