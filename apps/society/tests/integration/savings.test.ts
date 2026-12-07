@@ -1085,6 +1085,26 @@ describe('idempotent savings postings', () => {
     expect(updated!.balancePaise).toBe(100n);
   });
 
+  it('refuses an idempotent retry while the branch go-live gate is closed', async () => {
+    const actorId = await createTransactor();
+    const account = await insertAccount(karnataka, 'KA-000001');
+    await verifyRules(karnataka);
+    await insertPostingAccounts(karnataka);
+    const requestId = randomUUID();
+
+    const first = await deposit({ accountId: account.id, paise: 100n, requestId }, actorId);
+
+    // Close the branch go-live gate after the original posting committed.
+    await db.delete(ruleConfigs).where(eq(ruleConfigs.branchId, karnataka));
+
+    // The retry must re-run the gate; the replay short-circuit must not be
+    // able to serve a movement that the current gate state no longer permits.
+    await expect(
+      deposit({ accountId: account.id, paise: 100n, requestId }, actorId),
+    ).rejects.toBeInstanceOf(RulesNotVerifiedError);
+    expect(await db.select().from(savingTransactions)).toHaveLength(1);
+  });
+
   it('posts twice when the request ids differ', async () => {
     const actorId = await createTransactor();
     const account = await insertAccount(karnataka, 'KA-000001');
@@ -1163,16 +1183,85 @@ describe('listTransactions', () => {
     await withdraw({ accountId: kaAccount.id, paise: 20n }, actorId);
     await deposit({ accountId: mhAccount.id, paise: 999n }, actorId);
 
-    const rows = await listTransactions(kaAccount.id, actorId);
+    const { rows, total } = await listTransactions(kaAccount.id, actorId);
+    expect(total).toBe(2);
     expect(rows).toHaveLength(2);
     expect(rows.every((row) => row.accountId === kaAccount.id)).toBe(true);
     expect(rows.find((row) => row.type === 'deposit')!.paise).toBe(120n);
     expect(rows.find((row) => row.type === 'withdrawal')!.paise).toBe(20n);
-    expect((await listTransactions(mhAccount.id, actorId)).map((row) => row.paise)).toEqual([999n]);
+    const mhPage = await listTransactions(mhAccount.id, actorId);
+    expect(mhPage.total).toBe(1);
+    expect(mhPage.rows.map((row) => row.paise)).toEqual([999n]);
     await expect(listTransactions(mhAccount.id, scopedId)).rejects.toBeInstanceOf(ForbiddenError);
     await expect(listTransactions(kaAccount.id, outsiderId)).rejects.toBeInstanceOf(ForbiddenError);
     await expect(listTransactions(kaAccount.id, noViewId)).rejects.toBeInstanceOf(ForbiddenError);
     await expect(listTransactions(randomUUID(), actorId)).rejects.toThrow(/account not found/i);
+  });
+
+  it('paginates oldest first with a full total count', async () => {
+    const actorId = await createActor(await createRole('pages-viewer', [VIEW]), [karnataka]);
+    const account = await insertAccount(karnataka, 'KA-000001');
+    const base = Date.parse('2026-01-01T00:00:00.000Z');
+    const insertedVouchers = await db
+      .insert(vouchers)
+      .values(
+        Array.from({ length: 31 }, (_, index) => ({
+          branchId: karnataka,
+          voucherNo: `PV-${index}`,
+          memo: `Memo ${index}`,
+        })),
+      )
+      .returning({ id: vouchers.id });
+    await db.insert(savingTransactions).values(
+      insertedVouchers.map((voucher, index) => ({
+        branchId: karnataka,
+        accountId: account.id,
+        voucherId: voucher.id,
+        type: 'deposit' as const,
+        paise: 1n,
+        actorId,
+        createdAt: new Date(base + index * 1000),
+      })),
+    );
+
+    const first = await listTransactions(account.id, actorId, 1);
+    expect(first.total).toBe(31);
+    expect(first.rows).toHaveLength(30);
+    expect(first.rows[0]!.memo).toBe('Memo 0');
+
+    const second = await listTransactions(account.id, actorId, 2);
+    expect(second.total).toBe(31);
+    expect(second.rows).toHaveLength(1);
+    expect(second.rows[0]!.memo).toBe('Memo 30');
+
+    const third = await listTransactions(account.id, actorId, 3);
+    expect(third.total).toBe(31);
+    expect(third.rows).toHaveLength(0);
+  });
+
+  it('carries the voucher memo on originals and the reversal reason on corrections', async () => {
+    const posterId = await createTransactor();
+    const reverserId = await createReverser();
+    const account = await insertAccount(karnataka, 'KA-000001');
+    await verifyRules(karnataka);
+    await insertPostingAccounts(karnataka);
+
+    await deposit(
+      { accountId: account.id, paise: 500n, memo: 'Rent for December' },
+      posterId,
+    );
+    const posted = await listTransactions(account.id, posterId);
+    const original = posted.rows.find((row) => row.type === 'deposit')!;
+    expect(original.memo).toContain('Rent for December');
+
+    const reversal = await reverseSavingTransaction(original.id, 'Posted twice', reverserId);
+    const history = await listTransactions(account.id, posterId);
+    expect(history.total).toBe(2);
+    const correction = history.rows.find((row) => row.type === 'reversal')!;
+    expect(correction.reason).toBe('Posted twice');
+    expect(await listTransactionReversals(account.id, reverserId)).toEqual({
+      [original.voucherId]: { id: reversal.transactionId, reason: 'Posted twice' },
+    });
   });
 });
 
@@ -1249,7 +1338,7 @@ describe('reverseSavingTransaction', () => {
       .where(eq(savingAccounts.id, account.id));
     expect(updated!.balancePaise).toBe(0n);
     expect(await listTransactionReversals(account.id, reverserId)).toEqual({
-      [original!.voucherId]: reversal.id,
+      [original!.voucherId]: { id: reversal.id, reason },
     });
 
     const logs = await db.select().from(auditLogs);

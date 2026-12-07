@@ -66,7 +66,7 @@ export default async function SavingsAccountDetailPage({ params, searchParams }:
   const user = await assertPermission(PERMISSIONS.SAVINGS_VIEW);
   const { id } = await params;
   const account = await getAccount(id, user.id);
-  const [member, transactions, reversals] = await Promise.all([
+  const [member, transactionPage, reversals] = await Promise.all([
     getMember(account.memberId, user.id, PERMISSIONS.SAVINGS_VIEW),
     listTransactions(account.id, user.id),
     listTransactionReversals(account.id, user.id),
@@ -83,7 +83,9 @@ export default async function SavingsAccountDetailPage({ params, searchParams }:
   const canReverse = hasPermission(user, PERMISSIONS.SAVINGS_REVERSE);
   // Captured as plain strings so the Server Actions stay serializable and can
   // refuse a transaction id that is not part of this account.
-  const transactionIds = transactions.filter((row) => row.type !== 'reversal').map((row) => row.id);
+  const transactionIds = transactionPage.rows
+    .filter((row) => row.type !== 'reversal')
+    .map((row) => row.id);
   const detailPath = `/savings/accounts/${account.id}`;
   // One posting token per rendered form. A retry (double click or browser
   // resubmit) replays the first movement instead of posting the same cash again.
@@ -340,9 +342,9 @@ export default async function SavingsAccountDetailPage({ params, searchParams }:
       <Card>
         <CardTitle>Transactions</CardTitle>
         <CardDescription>
-          {transactions.length === 0
+          {transactionPage.rows.length === 0
             ? 'No money has moved on this account yet.'
-            : `${transactions.length} posted row${transactions.length === 1 ? '' : 's'}. Corrections are appended, never edited.`}
+            : `${transactionPage.rows.length} posted row${transactionPage.rows.length === 1 ? '' : 's'}. Corrections are appended, never edited.`}
         </CardDescription>
         <div className="mt-4">
           <Table caption={`Transactions for savings account ${account.accountNo}`}>
@@ -356,12 +358,12 @@ export default async function SavingsAccountDetailPage({ params, searchParams }:
               </TableRow>
             </TableHead>
             <TableBody>
-              {transactions.length === 0 ? (
+              {transactionPage.rows.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={5}>No transactions recorded.</TableCell>
                 </TableRow>
               ) : (
-                transactions.map((row) => {
+                transactionPage.rows.map((row) => {
                   const correctionOf = reversals[row.voucherId];
                   const alreadyReversed = Boolean(correctionOf);
                   return (

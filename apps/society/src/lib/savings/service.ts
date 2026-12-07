@@ -38,6 +38,9 @@ export type SavingTransaction = typeof savingTransactions.$inferSelect;
 /** Matches the member and audit list page size. */
 export const SAVINGS_ACCOUNTS_PER_PAGE = 30;
 
+/** Page size for the account transaction history. */
+export const SAVINGS_TRANSACTIONS_PER_PAGE = 30;
+
 /** Page size for the branch-scoped member picker on the account form. */
 export const ELIGIBLE_MEMBERS_PER_PAGE = 30;
 
@@ -603,17 +606,21 @@ async function moveMoney(
       // read, so it runs before the go-live gate.
       await assertTxAccess(tx, actor.id, PERMISSIONS.SAVINGS_TRANSACT, account.branchId);
 
+      // The branch-aware go-live gate runs before any write in the transaction,
+      // including before the idempotent replay short-circuit below, so a retry
+      // can never be served while the gate is closed.
+      await assertRulesVerifiedInTx(tx, account.branchId);
+
       // A retried submission returns the already-committed movement without
-      // writing another voucher, row, balance change or audit entry.
+      // writing another voucher, row, balance change or audit entry. The gate
+      // has already re-run for this branch above, so the replay only short-
+      // circuits the write path, never the authorization.
       if (data.requestId) {
         const replay = await findReplay(tx, account.id, data.requestId);
         if (replay) {
           return replay;
         }
       }
-
-      // The branch-aware go-live gate runs before any write in the transaction.
-      await assertRulesVerifiedInTx(tx, account.branchId);
 
       if (account.status !== 'active') {
         throw new AccountClosedError(account.accountNo);
@@ -761,31 +768,53 @@ function balanceEffect(transaction: SavingTransaction): bigint {
   return transaction.type === 'withdrawal' ? -transaction.paise : transaction.paise;
 }
 
+/** A transaction row plus its voucher memo, as shown in the account history. */
+export type SavingTransactionRow = SavingTransaction & { memo: string | null };
+
 /** Read-only, branch-scoped transaction history for one account, oldest first. */
 export async function listTransactions(
   accountId: string,
   actorId: string,
-): Promise<SavingTransaction[]> {
+  page = 1,
+): Promise<{ rows: SavingTransactionRow[]; total: number }> {
   // getAccount re-authorizes with savings.view and enforces branch scope.
-  await getAccount(accountId, actorId);
-  return db
-    .select()
+  const account = await getAccount(accountId, actorId);
+  const currentPage = Number.isInteger(page) && page > 0 ? page : 1;
+  const where = eq(savingTransactions.accountId, account.id);
+
+  const [{ value: total }] = await db
+    .select({ value: count() })
     .from(savingTransactions)
-    .where(eq(savingTransactions.accountId, accountId))
-    .orderBy(asc(savingTransactions.createdAt), asc(savingTransactions.id));
+    .where(where);
+  const rows = await db
+    .select({ transaction: savingTransactions, memo: vouchers.memo })
+    .from(savingTransactions)
+    .innerJoin(vouchers, eq(savingTransactions.voucherId, vouchers.id))
+    .where(where)
+    .orderBy(asc(savingTransactions.createdAt), asc(savingTransactions.id))
+    .limit(SAVINGS_TRANSACTIONS_PER_PAGE)
+    .offset((currentPage - 1) * SAVINGS_TRANSACTIONS_PER_PAGE);
+  return {
+    rows: rows.map(({ transaction, memo }) => ({ ...transaction, memo })),
+    total: Number(total),
+  };
 }
 
 /**
- * Original voucher id to the reversal transaction that cancels it. The detail
+ * Original voucher id to the reversal transaction and its reason. The detail
  * page uses this to label corrections and hide a second reverse action.
  */
 export async function listTransactionReversals(
   accountId: string,
   actorId: string,
-): Promise<Record<string, string>> {
+): Promise<Record<string, { id: string; reason: string }>> {
   const account = await getAccount(accountId, actorId);
   const rows = await db
-    .select({ originalVoucherId: vouchers.reversalOf, reversalId: savingTransactions.id })
+    .select({
+      originalVoucherId: vouchers.reversalOf,
+      reversalId: savingTransactions.id,
+      reason: savingTransactions.reason,
+    })
     .from(savingTransactions)
     .innerJoin(vouchers, eq(savingTransactions.voucherId, vouchers.id))
     .where(
@@ -795,7 +824,9 @@ export async function listTransactionReversals(
         isNotNull(vouchers.reversalOf),
       ),
     );
-  return Object.fromEntries(rows.map((row) => [row.originalVoucherId!, row.reversalId]));
+  return Object.fromEntries(
+    rows.map((row) => [row.originalVoucherId!, { id: row.reversalId, reason: row.reason ?? '' }]),
+  );
 }
 
 /**
@@ -883,6 +914,7 @@ export async function reverseSavingTransaction(
         type: 'reversal',
         paise: reversalPaise,
         actorId: actor.id,
+        reason: validatedReason,
       })
       .returning();
     if (!reversal) {
