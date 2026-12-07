@@ -79,7 +79,7 @@ export async function recordLoginFailure(
   const now = new Date();
   const normalized = normalizeEmail(email);
   await db.insert(loginAttempts).values({ email: normalized, ip: ip ?? null });
-  await deleteOldLoginAttempts(now);
+  await pruneLoginAttemptsIfDue(now);
 
   const failures = await countEmailFailures(normalized, new Date(now.getTime() - WINDOW_MS));
   const locked = failures >= LOGIN_EMAIL_MAX_FAILURES;
@@ -125,4 +125,21 @@ export async function deleteOldLoginAttempts(now: Date = new Date()): Promise<nu
     .where(lt(loginAttempts.failedAt, new Date(now.getTime() - RETENTION_MS)))
     .returning({ id: loginAttempts.id });
   return deleted.length;
+}
+
+/** Pruning cadence on the failure path: at most once per hour. */
+const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
+let lastLoginAttemptPruneAt = 0;
+
+/** Test hook: forget the last prune time so the next call prunes again. */
+export function resetLoginAttemptPruneSchedule(): void {
+  lastLoginAttemptPruneAt = 0;
+}
+
+async function pruneLoginAttemptsIfDue(now: Date): Promise<void> {
+  if (now.getTime() - lastLoginAttemptPruneAt < PRUNE_INTERVAL_MS) {
+    return;
+  }
+  lastLoginAttemptPruneAt = now.getTime();
+  await deleteOldLoginAttempts(now);
 }

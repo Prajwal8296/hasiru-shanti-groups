@@ -27,7 +27,7 @@ export function hashSessionToken(token: string): string {
 export async function createSession(
   userId: string,
 ): Promise<{ token: string; expiresAt: Date }> {
-  await deleteExpiredSessions();
+  await pruneExpiredSessionsIfDue();
   const token = randomBytes(32).toString('base64url');
   const expiresAt = new Date(Date.now() + SESSION_TTL_SECONDS * 1000);
   await db.insert(sessions).values({ token: hashSessionToken(token), userId, expiresAt });
@@ -67,6 +67,23 @@ export async function deleteExpiredSessions(now: Date = new Date()): Promise<num
     .where(lte(sessions.expiresAt, now))
     .returning({ id: sessions.id });
   return pruned.length;
+}
+
+/** Pruning cadence on hot paths: at most once per hour, not every request. */
+const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
+let lastSessionPruneAt = 0;
+
+/** Test hook: forget the last prune time so the next call prunes again. */
+export function resetSessionPruneSchedule(): void {
+  lastSessionPruneAt = 0;
+}
+
+async function pruneExpiredSessionsIfDue(now: Date = new Date()): Promise<void> {
+  if (now.getTime() - lastSessionPruneAt < PRUNE_INTERVAL_MS) {
+    return;
+  }
+  lastSessionPruneAt = now.getTime();
+  await deleteExpiredSessions(now);
 }
 
 /** Audit rows require a branch; use the user's first branch, then any branch. */
