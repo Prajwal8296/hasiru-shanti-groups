@@ -21,7 +21,7 @@ import {
   vouchers,
   type Db,
 } from '../../src/db';
-import { formatMemberNo } from '../../src/lib/ids';
+import { formatAccountNo, formatMemberNo } from '../../src/lib/ids';
 import { postEntriesInTx, reverseVoucherInTx } from '../../src/lib/ledger/service';
 import { ForbiddenError, invalidatePermissionCache } from '../../src/lib/rbac/guards';
 import { PERMISSIONS } from '../../src/lib/rbac/permissions';
@@ -52,7 +52,11 @@ import { createTestDb } from '../helpers/db';
 /** Deterministically force one sequence collision to exercise the retry path. */
 vi.mock('../../src/lib/ids', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/lib/ids')>();
-  return { ...actual, formatMemberNo: vi.fn(actual.formatMemberNo) };
+  return {
+    ...actual,
+    formatMemberNo: vi.fn(actual.formatMemberNo),
+    formatAccountNo: vi.fn(actual.formatAccountNo),
+  };
 });
 
 /** Spy on the posting seams so tests can intercept or observe them. */
@@ -526,9 +530,9 @@ describe('openAccount', () => {
     );
 
     expect([first.accountNo, second.accountNo, third.accountNo]).toEqual([
-      'KA-000001',
-      'KA-000002',
-      'MH-000001',
+      'KA-SB-000001',
+      'KA-SB-000002',
+      'MH-SB-000001',
     ]);
     for (const account of [first, second, third]) {
       expect(account.balancePaise).toBe(0n);
@@ -625,7 +629,7 @@ describe('getAccount', () => {
       adminId,
     );
 
-    expect((await getAccount(kaAccount.id, managerId)).accountNo).toBe('KA-000001');
+    expect((await getAccount(kaAccount.id, managerId)).accountNo).toBe('KA-SB-000001');
     await expect(getAccount(mhAccount.id, managerId)).rejects.toBeInstanceOf(ForbiddenError);
     await expect(getAccount(randomUUID(), adminId)).rejects.toThrow(/account not found/i);
   });
@@ -638,26 +642,26 @@ describe('openAccount sequence collision', () => {
     const member = await insertMember(karnataka, 'KA-000001');
     const otherMember = await insertMember(karnataka, 'KA-000002');
     const scheme = await insertScheme(karnataka, 'KA_REG');
-    // Another opener took KA-000001 after this call's first allocation.
+    // Another opener took KA-SB-000001 after this call's first allocation.
     await db.insert(savingAccounts).values({
       branchId: karnataka,
       memberId: otherMember.id,
       schemeId: scheme.id,
-      accountNo: 'KA-000001',
+      accountNo: 'KA-SB-000001',
       status: 'active',
       balancePaise: 0n,
       openedOn: '2026-01-01',
     });
 
-    const formatSpy = vi.mocked(formatMemberNo);
+    const formatSpy = vi.mocked(formatAccountNo);
     formatSpy.mockClear();
-    formatSpy.mockImplementationOnce(() => 'KA-000001');
+    formatSpy.mockImplementationOnce(() => 'KA-SB-000001');
     const opened = await openAccount(
       { branchId: karnataka, memberId: member.id, schemeId: scheme.id },
       adminId,
     );
 
-    expect(opened.accountNo).toBe('KA-000002');
+    expect(opened.accountNo).toBe('KA-SB-000002');
     expect(formatSpy).toHaveBeenCalledTimes(2);
     expect(await db.select().from(savingAccounts)).toHaveLength(2);
     const logs = await db.select().from(auditLogs);

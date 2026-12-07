@@ -16,7 +16,7 @@ import {
 } from '../../db';
 import { appendAudit } from '../audit';
 import { isUniqueViolation, uniqueViolationConstraint } from '../db/errors';
-import { formatMemberNo } from '../ids';
+import { formatAccountNo } from '../ids';
 import {
   ensureLedgerAccountInTx,
   postEntriesInTx,
@@ -250,7 +250,9 @@ async function nextAccountNo(
     .select({ accountNo: savingAccounts.accountNo })
     .from(savingAccounts)
     .where(eq(savingAccounts.branchId, branchId));
-  const prefix = `${branchCode}-`;
+  // Account numbers are `<branch>-SB-<sequence>`; only rows in that exact
+  // shape advance the sequence, so imported or legacy numbers never skew it.
+  const prefix = `${branchCode}-SB-`;
   let last = 0;
   for (const row of existing) {
     if (!row.accountNo.startsWith(prefix)) {
@@ -261,7 +263,7 @@ async function nextAccountNo(
       last = Math.max(last, Number(suffix));
     }
   }
-  return formatMemberNo(branchCode, last + 1);
+  return formatAccountNo(branchCode, last + 1);
 }
 
 /**
