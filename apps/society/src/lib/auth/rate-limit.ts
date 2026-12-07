@@ -17,13 +17,21 @@ function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
 }
 
-/** First hop of x-forwarded-for, falling back to x-real-ip. */
+/**
+ * The hop appended by the nearest proxy, falling back to x-real-ip. The first
+ * hop of x-forwarded-for is client-supplied and must never key a rate limit:
+ * a caller could rotate it to dodge the IP threshold.
+ */
 export function clientIp(request: Request): string | undefined {
   const forwarded = request.headers.get('x-forwarded-for');
   if (forwarded) {
-    const first = forwarded.split(',')[0]?.trim();
-    if (first) {
-      return first;
+    const hops = forwarded
+      .split(',')
+      .map((hop) => hop.trim())
+      .filter(Boolean);
+    const nearest = hops.at(-1);
+    if (nearest) {
+      return nearest;
     }
   }
   const real = request.headers.get('x-real-ip')?.trim();

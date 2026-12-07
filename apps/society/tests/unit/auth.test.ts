@@ -54,8 +54,10 @@ import {
 } from '../../src/lib/auth/password';
 import {
   clearLoginFailures,
+  clientIp,
   deleteOldLoginAttempts,
   isLoginBlocked,
+  LOGIN_EMAIL_MAX_FAILURES,
   LOGIN_IP_MAX_FAILURES,
   LOGIN_WINDOW_SECONDS,
   recordLoginFailure,
@@ -65,6 +67,7 @@ import {
   createSession,
   destroySession,
   getSession,
+  hashSessionToken,
   lockSession,
   SESSION_COOKIE_NAME,
   SESSION_TTL_SECONDS,
@@ -165,7 +168,7 @@ describe('password hashing', () => {
 });
 
 describe('database-backed sessions', () => {
-  it('returns a 32+ character token with a 12-hour expiry stored in the database', async () => {
+  it('returns a 32+ character token with a 12-hour expiry stored hashed in the database', async () => {
     const user = await insertUser();
     const { token, expiresAt } = await createSession(user.id);
 
@@ -173,8 +176,11 @@ describe('database-backed sessions', () => {
     expect(expiresAt.getTime() - Date.now()).toBeGreaterThan(TWELVE_HOURS_MS - 60_000);
     expect(expiresAt.getTime() - Date.now()).toBeLessThan(TWELVE_HOURS_MS + 60_000);
 
-    const rows = await db.select().from(sessions).where(eq(sessions.token, token));
+    // Only a digest of the token is stored: a database reader cannot replay it.
+    const rows = await db.select().from(sessions);
     expect(rows).toHaveLength(1);
+    expect(rows[0]!.token).not.toBe(token);
+    expect(rows[0]!.token).toBe(hashSessionToken(token));
     expect(rows[0]!.userId).toBe(user.id);
     expect((await getSession(token))?.userId).toBe(user.id);
   });
@@ -182,7 +188,7 @@ describe('database-backed sessions', () => {
   it('ignores expired and unknown tokens and deletes on destroy', async () => {
     const user = await insertUser({ email: 'second@example.test' });
     await db.insert(sessions).values({
-      token: 'expired-token',
+      token: hashSessionToken('expired-token'),
       userId: user.id,
       expiresAt: new Date(Date.now() - 1000),
     });
@@ -192,13 +198,15 @@ describe('database-backed sessions', () => {
     const { token } = await createSession(user.id);
     await destroySession(token);
     expect(await getSession(token)).toBeNull();
-    expect(await db.select().from(sessions).where(eq(sessions.token, token))).toHaveLength(0);
+    expect(
+      await db.select().from(sessions).where(eq(sessions.token, hashSessionToken(token))),
+    ).toHaveLength(0);
   });
 
   it('prunes expired sessions opportunistically before creating a new one', async () => {
     const user = await insertUser({ email: 'prune@example.test' });
     await db.insert(sessions).values({
-      token: 'expired-prune-token',
+      token: hashSessionToken('expired-prune-token'),
       userId: user.id,
       expiresAt: new Date(Date.now() - 1000),
     });
@@ -206,9 +214,28 @@ describe('database-backed sessions', () => {
     const { token } = await createSession(user.id);
 
     expect(
-      await db.select().from(sessions).where(eq(sessions.token, 'expired-prune-token')),
+      await db
+        .select()
+        .from(sessions)
+        .where(eq(sessions.token, hashSessionToken('expired-prune-token'))),
     ).toHaveLength(0);
     expect((await getSession(token))?.userId).toBe(user.id);
+  });
+});
+
+describe('clientIp', () => {
+  it('uses the hop appended by the nearest proxy, not the client-supplied first hop', () => {
+    const request = new Request('http://localhost', {
+      headers: { 'x-forwarded-for': '6.6.6.6, 10.0.0.2' },
+    });
+    expect(clientIp(request)).toBe('10.0.0.2');
+  });
+
+  it('falls back to x-real-ip when no forwarded chain is present', () => {
+    const request = new Request('http://localhost', {
+      headers: { 'x-real-ip': '10.0.0.3' },
+    });
+    expect(clientIp(request)).toBe('10.0.0.3');
   });
 });
 
@@ -631,6 +658,17 @@ describe('session lock screen', () => {
 
     expect(await unlockSession(token, 'correct-horse-battery-staple')).toBe('invalid-password');
     expect(other.id).toBeTruthy();
+    expect((await getSession(token))?.lockedAt).toBeInstanceOf(Date);
+  });
+
+  it('refuses further attempts after repeated wrong passwords, even the right one', async () => {
+    const { token } = await signedInAdmin();
+    expect(await lockSession(token)).toBe(true);
+    for (let attempt = 0; attempt < LOGIN_EMAIL_MAX_FAILURES; attempt += 1) {
+      expect(await unlockSession(token, 'wrong-password')).toBe('invalid-password');
+    }
+
+    expect(await unlockSession(token, DEMO_PASSWORD)).toBe('invalid-password');
     expect((await getSession(token))?.lockedAt).toBeInstanceOf(Date);
   });
 });
