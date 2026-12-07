@@ -116,7 +116,7 @@ The 4 pre-existing savings test failures were the user's in-flight work: tests e
 - `listTransactionReversals` now returns `{ id, reason }` values; `reverseSavingTransaction` writes the validated reason onto the reversal transaction row (schema already had a nullable `reason` column).
 - UI caller updated to consume `{ rows }`.
 
-Verification: savings integration 54/54 green; full app suite 321/321 green; `tsc --noEmit` clean. Known limitation: the detail page still renders page 1 only (no pagination controls); the service supports additional pages.
+Verification: savings integration 54/54 green; full app suite 323/323 green; `tsc --noEmit` clean. UI pagination controls added to the detail page (`?page=`, Previous/Next, page count) in a later follow-up; the service supports additional pages.
 
 ---
 

@@ -30,8 +30,10 @@ import {
   members,
   savingAccounts,
   savingSchemes,
+  savingTransactions,
   society,
   users,
+  vouchers,
 } from '../../src/db';
 import { seed } from '../../src/db/seed';
 import { createSession, SESSION_COOKIE_NAME } from '../../src/lib/auth/sessions';
@@ -168,5 +170,59 @@ describe('savings account detail posting tokens', () => {
     const html = await renderDetail(accountId, { error: 'already' });
 
     expect(alertText(html)).toBe('This transaction has already been reversed.');
+  });
+});
+
+describe('savings account detail pagination', () => {
+  async function seedHistory(): Promise<string> {
+    const accountId = await seedAccount();
+    const [account] = await db
+      .select()
+      .from(savingAccounts)
+      .where(eq(savingAccounts.id, accountId));
+    const base = Date.parse('2026-01-01T00:00:00.000Z');
+    const inserted = await db
+      .insert(vouchers)
+      .values(
+        Array.from({ length: 31 }, (_, index) => ({
+          branchId: account!.branchId,
+          voucherNo: `PV-${index}`,
+          memo: `Memo ${index}`,
+        })),
+      )
+      .returning({ id: vouchers.id });
+    await db.insert(savingTransactions).values(
+      inserted.map((voucher, index) => ({
+        branchId: account!.branchId,
+        accountId,
+        voucherId: voucher.id,
+        type: 'deposit' as const,
+        paise: 1n,
+        createdAt: new Date(base + index * 1000),
+      })),
+    );
+    return accountId;
+  }
+
+  it('shows the first page with a next link', async () => {
+    const accountId = await seedHistory();
+
+    const html = await renderDetail(accountId);
+
+    expect(html).toContain('Page 1 of 2');
+    expect(html).toContain('30 posted rows');
+    expect(html).toContain(`href="/savings/accounts/${accountId}?page=2"`);
+    expect(html).toContain('Next');
+  });
+
+  it('shows the second page with a previous link', async () => {
+    const accountId = await seedHistory();
+
+    const html = await renderDetail(accountId, { page: '2' });
+
+    expect(html).toContain('Page 2 of 2');
+    expect(html).toContain('1 posted row');
+    expect(html).toContain(`href="/savings/accounts/${accountId}?page=1"`);
+    expect(html).toContain('Previous');
   });
 });

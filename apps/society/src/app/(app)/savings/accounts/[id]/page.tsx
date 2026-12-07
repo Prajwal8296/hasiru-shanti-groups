@@ -25,6 +25,7 @@ import {
   savingsFailureUrl,
 } from '../../../../../lib/savings/errors';
 import {
+  SAVINGS_TRANSACTIONS_PER_PAGE,
   deposit,
   getAccount,
   listTransactionReversals,
@@ -47,6 +48,7 @@ type PageProps = {
     available?: string | string[];
     requested?: string | string[];
     from?: string | string[];
+    page?: string | string[];
   }>;
 };
 
@@ -66,12 +68,18 @@ export default async function SavingsAccountDetailPage({ params, searchParams }:
   const user = await assertPermission(PERMISSIONS.SAVINGS_VIEW);
   const { id } = await params;
   const account = await getAccount(id, user.id);
+  const query = await searchParams;
+  const requestedPage = Number.parseInt(first(query.page) ?? '1', 10);
+  const page = Number.isInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
   const [member, transactionPage, reversals] = await Promise.all([
     getMember(account.memberId, user.id, PERMISSIONS.SAVINGS_VIEW),
-    listTransactions(account.id, user.id),
+    listTransactions(account.id, user.id, page),
     listTransactionReversals(account.id, user.id),
   ]);
-  const query = await searchParams;
+  const totalPages = Math.max(
+    1,
+    Math.ceil(transactionPage.total / SAVINGS_TRANSACTIONS_PER_PAGE),
+  );
   const error = first(query.error);
   const posted = first(query.posted);
   const reversed = first(query.reversed);
@@ -410,6 +418,36 @@ export default async function SavingsAccountDetailPage({ params, searchParams }:
             </TableBody>
           </Table>
         </div>
+        <nav
+          className="mt-4 flex items-center justify-between gap-3 text-sm text-slate-600"
+          aria-label="Transaction pages"
+        >
+          <span>
+            Page {page} of {totalPages}
+          </span>
+          <div className="flex items-center gap-4">
+            {page > 1 ? (
+              <Link
+                href={`${detailPath}?page=${page - 1}`}
+                className="text-brand-700 underline underline-offset-2"
+              >
+                Previous
+              </Link>
+            ) : (
+              <span className="text-slate-400">Previous</span>
+            )}
+            {page < totalPages ? (
+              <Link
+                href={`${detailPath}?page=${page + 1}`}
+                className="text-brand-700 underline underline-offset-2"
+              >
+                Next
+              </Link>
+            ) : (
+              <span className="text-slate-400">Next</span>
+            )}
+          </div>
+        </nav>
       </Card>
 
       <Link href="/savings/accounts" className="text-sm text-brand-700 underline underline-offset-2">
