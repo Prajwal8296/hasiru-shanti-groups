@@ -23,6 +23,19 @@
 - MCP auth / config drift between stages.
 - Skill-to-context mismatch (agent loading the wrong skill for the stage).
 
+## Fresh-context reviewer dispatch chain (pinned 2026-12-07)
+
+The final review found that ECC's referenced agents (`code-reviewer`, `security-reviewer`, `planner`, `tdd-guide`, `gan-*`) are only partially installed in this OpenCode harness. The canonical chain for client work is therefore pinned to what actually exists here:
+
+1. **Implement** — Native in-session via `superpowers:executing-plans` (human choice). Human approves the plan before code; never use `--skip-planner`.
+2. **Verify** — `verification-loop` (build, typecheck, lint, tests, security grep, diff review) before any review dispatch.
+3. **Review** — dispatch `subagent` with `agent: "general"`, a fresh context, and the prompt template at `~/.config/opencode/skills/requesting-code-review/code-reviewer.md`. The reviewer is read-only, does not dispatch further subagents, and must return Strengths / Issues by severity / clear verdict.
+4. **Security** — `security-review` for code changes and `security-scan` for harness config; `gstack-cso` for OWASP-surface audits.
+5. **Repair** — fix findings in the same session with a failing test first (`test-driven-development`), then re-dispatch a fresh reviewer.
+6. **Ship** — only after the reviewer verdict is clean and the human gate is satisfied.
+
+Skill-name mapping to avoid context mismatch: plan's `security-audit` → installed `security-review` / `security-scan`; failing-first TDD → `test-driven-development` / `tdd-workflow`; delivery gate → `delivery-gate` (Claude Code Stop hook) plus `verification-loop` in OpenCode.
+
 ---
 
 ### Task 1: Wire the core MCP stack into the OpenCode agent config
